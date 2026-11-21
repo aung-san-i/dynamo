@@ -121,6 +121,12 @@ on:
       needs_vllm:
         description: "'true' when the changed files require the vLLM tests"
         value: ${{ jobs.changed-files.outputs.needs_vllm }}
+      tests_vllm:
+        description: >-
+          'true' when this run executes the vLLM half (the same core || vllm
+          gate its vLLM jobs use). pr-xpu-heterogeneous.yaml runs PR-XPU only
+          then.
+        value: ${{ jobs.changed-files.outputs.core == 'true' || jobs.changed-files.outputs.vllm == 'true' }}
       needs_sglang:
         description: "'true' when the changed files require the SGLang tests"
         value: ${{ jobs.changed-files.outputs.needs_sglang }}
