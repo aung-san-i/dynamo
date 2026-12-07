@@ -10,7 +10,7 @@ name: XPU-Heterogeneous-Run
 # heterog-test (matrix, 7 legs, max-parallel 1) -> cleanup-images ->
 # xpu-status-check (in the caller).
 #
-# Called by exactly three thin trigger workflows, one per merge phase:
+# Called by four thin trigger workflows, one per phase:
 #
 #   Caller                              Trigger                        phase
 #   ----------------------------------  -----------------------------  ----------
@@ -18,6 +18,19 @@ name: XPU-Heterogeneous-Run
 #                                       /run_xpu_heterogeneous comment
 #   post-merge-xpu-heterogeneous.yaml   push main                      post-merge
 #   nightly-xpu-heterogeneous.yaml      cron 0 23 * * *                nightly
+#   xpu-heterogeneous-remote.yaml       workflow_dispatch from another remote
+#                                       repo (ai-dynamo/dynamo
+#                                       pr-xpu)
+#
+# REMOTE PHASE -- two commits, from two repos:
+#   source_repository@source_ref  the code under test. build-xpu and
+#                                 build-nvidia check it out and build the images
+#                                 from it.
+#   github.repository@github.sha  the test harness (.ci/test/dynamo-heterog/,
+#                                 epd-test-template.yml). The heterog tests check
+#                                 THIS repo out at the dispatched commit, because
+#                                 the source repo does not carry the harness.
+# In every other phase both are the same commit, as before.
 #
 # Behaviour is driven by the `phase` input rather than by github.event_name. A
 # reusable workflow sees the CALLER's event, so event sniffing still works, but
@@ -38,7 +51,7 @@ name: XPU-Heterogeneous-Run
 #      a waiting run starts no jobs at all — including build-xpu, which occupies
 #      the same runner label as the tests.
 #
-# Keep the block byte-identical in all three callers; never add one here.
+# Keep the block byte-identical in every caller; never add one here.
 #
 # ---------------------------------------------------------------------------
 # NESTING DEPTH
@@ -51,9 +64,23 @@ on:
   workflow_call:
     inputs:
       phase:
-        description: "Merge phase: pre-merge | post-merge | nightly. Validated in guard."
+        description: "Merge phase: pre-merge | post-merge | nightly | remote. Validated in guard."
         required: true
         type: string
+      source_repository:
+        description: >-
+          phase=remote only: owner/repo to build the images from. Empty means
+          this repository. Every other phase must leave it empty.
+        required: false
+        type: string
+        default: ''
+      source_ref:
+        description: >-
+          phase=remote only: full 40-character commit SHA in source_repository
+          to build the images from. Required for phase=remote.
+        required: false
+        type: string
+        default: ''
       force_all_tests:
         description: >-
           Skip diff-based gating and treat core+vllm as changed. Post-merge and
@@ -142,6 +169,12 @@ jobs:
       # PR this run tests, empty for post-merge and nightly. Only consumed by
       # the build jobs' image record, so a reader can trace an image to its PR.
       pr_number: ${{ steps.pr-info.outputs.pr_number }}
+      # Repo the build jobs check out. github.repository except for phase=remote.
+      source_repository: ${{ steps.pr-info.outputs.source_repository }}
+      # Commit of THIS repo the heterog tests check out for their harness. Same
+      # as checkout_ref except for phase=remote, where checkout_ref is a commit
+      # in another repo.
+      harness_ref: ${{ steps.pr-info.outputs.harness_ref }}
     steps:
       - name: Get PR info and check labels
         id: pr-info
@@ -155,6 +188,9 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
           PHASE: ${{ inputs.phase }}
           BUILD_NVIDIA_MODE: ${{ inputs.build_nvidia_image }}
+          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          FORCE_ALL_TESTS: ${{ inputs.force_all_tests }}
         run: |
           # Reads the build_nvidia_image label off a PR. Best-effort by design:
           # an API failure prints a warning and yields "false", so a registry or
@@ -175,12 +211,22 @@ jobs:
           # through to the issue_comment branch and die on a missing PR number
           # several lines later, with a far less obvious message.
           case "${PHASE}" in
-            pre-merge|post-merge|nightly) ;;
+            pre-merge|post-merge|nightly|remote) ;;
             *)
-              echo "::error::Unknown phase '${PHASE}' (expected pre-merge, post-merge or nightly)"
+              echo "::error::Unknown phase '${PHASE}' (expected pre-merge, post-merge, nightly or remote)"
               exit 1
               ;;
           esac
+
+          # Written here, before any phase branch exits, so every path reports
+          # them. Only phase=remote overrides them, further down.
+          echo "source_repository=${GITHUB_REPOSITORY}" >> "$GITHUB_OUTPUT"
+          echo "harness_ref=" >> "$GITHUB_OUTPUT"
+
+          if [[ "${PHASE}" != "remote" && ( -n "${SOURCE_REPOSITORY}" || -n "${SOURCE_REF}" ) ]]; then
+            echo "::error::source_repository/source_ref are only valid for phase=remote (got phase=${PHASE})"
+            exit 1
+          fi
 
           case "${BUILD_NVIDIA_MODE}" in
             'true'|'false'|pr-label) ;;
@@ -225,6 +271,39 @@ jobs:
               pr-label) jq -r '[.labels[].name] | any(. == "build_nvidia_image")' <<< "$1" ;;
             esac
           }
+
+          # ---- remote: code from another repo, harness from this one ---------
+          # No PR exists in THIS repo, so no label gate and no pr-label mode
+          # (already rejected above for every phase but pre-merge).
+          #
+          # force_all_tests is required: changed-files would otherwise run
+          # ./.github/actions/changed-files from the SOURCE repo's checkout and
+          # diff against a base this repo knows nothing about. The invoking repo
+          # has already decided the change needs these tests.
+          if [[ "${PHASE}" == "remote" ]]; then
+            if [[ -z "${SOURCE_REPOSITORY}" ]]; then
+              echo "::error::phase=remote needs source_repository"
+              exit 1
+            fi
+            if [[ ! "${SOURCE_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::phase=remote needs source_ref as a full 40-character commit SHA, got '${SOURCE_REF}'. A branch name would move under the run."
+              exit 1
+            fi
+            if [[ "${FORCE_ALL_TESTS}" != "true" ]]; then
+              echo "::error::phase=remote needs force_all_tests: true"
+              exit 1
+            fi
+            echo "has_xpu_label=true" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=${SOURCE_REF}" >> "$GITHUB_OUTPUT"
+            echo "source_repository=${SOURCE_REPOSITORY}" >> "$GITHUB_OUTPUT"
+            echo "harness_ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            echo "pr_number=" >> "$GITHUB_OUTPUT"
+            BUILD_NVIDIA="$(resolve_nvidia "")"
+            echo "build_nvidia_image=${BUILD_NVIDIA}" >> "$GITHUB_OUTPUT"
+            echo "🛰️ Remote XPU CI run: images from ${SOURCE_REPOSITORY}@${SOURCE_REF}, harness from ${GITHUB_REPOSITORY}@${GITHUB_SHA}"
+            echo "build_nvidia_image=${BUILD_NVIDIA}"
+            exit 0
+          fi
 
           # ---- post-merge and nightly: no PR exists, so no label gate --------
           # Both test the pushed/scheduled commit as-is. Formerly the
@@ -351,10 +430,14 @@ jobs:
       docker_image_gpu_resolved: ${{ steps.shared-images.outputs.docker_image_gpu_resolved }}
       docker_image_gpu_digest: ${{ steps.shared-images.outputs.docker_image_gpu_digest }}
       checkout_ref: ${{ needs.guard.outputs.checkout_ref }}
+      source_repository: ${{ needs.guard.outputs.source_repository }}
+      # Empty harness_ref means "same commit as checkout_ref".
+      harness_ref: ${{ needs.guard.outputs.harness_ref || needs.guard.outputs.checkout_ref }}
     steps:
       - name: Checkout code
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955  # v4.3.0
         with:
+          repository: ${{ needs.guard.outputs.source_repository }}
           ref: ${{ needs.guard.outputs.checkout_ref }}
           fetch-depth: 0
       - name: Check for changes
@@ -511,6 +594,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955  # v4.3.0
         with:
+          # Another repo only for phase=remote; see the header.
+          repository: ${{ needs.changed-files.outputs.source_repository }}
           ref: ${{ needs.changed-files.outputs.checkout_ref }}
 
       - name: Generate Dockerfile
@@ -629,6 +714,9 @@ jobs:
           IMAGE: ${{ steps.push.outputs.registry_image_tag }}
           PR_NUMBER: ${{ needs.guard.outputs.pr_number }}
           PHASE: ${{ inputs.phase }}
+          # `sha` in the record is a commit in this repo, not GITHUB_REPOSITORY,
+          # when phase=remote.
+          SOURCE_REPOSITORY: ${{ needs.changed-files.outputs.source_repository }}
         run: |
           set -euo pipefail
 
@@ -641,6 +729,7 @@ jobs:
             --arg pushed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg pr_number "${PR_NUMBER}" --arg phase "${PHASE}" \
             --arg repository "${GITHUB_REPOSITORY}" --arg sha "$(git rev-parse HEAD)" \
+            --arg source_repository "${SOURCE_REPOSITORY}" \
             --arg run_id "${GITHUB_RUN_ID}" --arg run_number "${GITHUB_RUN_NUMBER}" \
             --arg run_attempt "${GITHUB_RUN_ATTEMPT}" \
             --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
@@ -755,6 +844,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955  # v4.3.0
         with:
+          # Another repo only for phase=remote; see the header.
+          repository: ${{ needs.changed-files.outputs.source_repository }}
           ref: ${{ needs.changed-files.outputs.checkout_ref }}
 
       - name: Generate Dockerfile
@@ -840,6 +931,9 @@ jobs:
           IMAGE: ${{ steps.push.outputs.registry_image_tag }}
           PR_NUMBER: ${{ needs.guard.outputs.pr_number }}
           PHASE: ${{ inputs.phase }}
+          # `sha` in the record is a commit in this repo, not GITHUB_REPOSITORY,
+          # when phase=remote.
+          SOURCE_REPOSITORY: ${{ needs.changed-files.outputs.source_repository }}
         run: |
           set -euo pipefail
 
@@ -852,6 +946,7 @@ jobs:
             --arg pushed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg pr_number "${PR_NUMBER}" --arg phase "${PHASE}" \
             --arg repository "${GITHUB_REPOSITORY}" --arg sha "$(git rev-parse HEAD)" \
+            --arg source_repository "${SOURCE_REPOSITORY}" \
             --arg run_id "${GITHUB_RUN_ID}" --arg run_number "${GITHUB_RUN_NUMBER}" \
             --arg run_attempt "${GITHUB_RUN_ATTEMPT}" \
             --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
@@ -1117,7 +1212,9 @@ jobs:
       test_name: ${{ matrix.test_name }}
       test_yaml_path: ".ci/test/dynamo-heterog/k8s/tests/${{ matrix.test_yaml }}"
       runner: ${{ inputs.runner }}
-      CHECKOUT_COMMIT: ${{ needs.changed-files.outputs.checkout_ref }}
+      # The harness commit, which differs from checkout_ref only for
+      # phase=remote (checkout_ref is then a commit in another repo).
+      CHECKOUT_COMMIT: ${{ needs.changed-files.outputs.harness_ref }}
       docker_image_xpu: ${{ needs.build-xpu.outputs.image }}
       docker_image_gpu: "${{ needs.resolve-images.outputs.docker_image_gpu }}"
       xpu_resource_template: ${{ matrix.xpu_resource_template }}

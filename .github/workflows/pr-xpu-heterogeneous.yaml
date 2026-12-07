@@ -66,11 +66,12 @@ permissions:
   pull-requests: read
 
 # SHARED CONSTANT group -- the `concurrency:` mapping below must stay
-# byte-identical across ALL FOUR workflows that touch this hardware:
+# byte-identical across ALL FIVE workflows that touch this hardware:
 #   pr-xpu-heterogeneous.yaml          (this file)
 #   post-merge-xpu-heterogeneous.yaml
 #   nightly-xpu-heterogeneous.yaml
 #   xpu-heterogeneous-dispatch.yaml
+#   xpu-heterogeneous-remote.yaml
 # Do NOT add github.workflow or github.ref to this string: the cluster, the
 # dynamo-system namespace and the onexpu-/onenvidia-rdma-kueue
 # ResourceClaimTemplates are ONE global resource, so every run must serialize on

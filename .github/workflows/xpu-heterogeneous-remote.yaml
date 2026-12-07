@@ -1,0 +1,350 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: XPU-Heterogeneous-Remote
+
+# ============================================================================
+# REMOTE caller for the shared XPU heterogeneous P/D pipeline.
+# ============================================================================
+# Lets ANOTHER repository (ai-dynamo/dynamo, or a fork standing in for it) run
+# this repo's heterogeneous tests against one of ITS commits, and read the
+# verdict back. The invoking side is xpu-heterogeneous-remote.yaml in that repo,
+# called from its xpu-ci.yaml whenever PR-XPU runs. The contract:
+#
+#   1. The invoker dispatches this workflow with workflow_dispatch, passing
+#      source_repository, source_sha and a unique correlation_id.
+#   2. correlation_id is put in run-name, so the invoker can find the run it
+#      started even when the dispatch API returns no run id.
+#   3. Images are built from source_repository@source_sha; the tests run this
+#      repo's harness at the dispatched commit (see the REMOTE PHASE note in
+#      xpu-heterogeneous-run.yml).
+#   4. The `report` job uploads ONE artifact, named exactly
+#      xpu-heterog-remote-report, holding report.json (machine-readable) and
+#      report.md (what the invoker pastes into its own job summary). The
+#      invoker downloads only that artifact, not the multi-file test logs.
+#   5. The invoker reads the RUN conclusion as the verdict. report.json carries
+#      the same verdict for convenience.
+#
+# Bump REPORT_SCHEMA below and the invoker together if report.json changes
+# shape.
+#
+# WHO CAN TRIGGER THIS: workflow_dispatch needs write access to this repo, so
+# only a token with Actions: write here can start a run. The source repository
+# is additionally checked against the XPU_REMOTE_SOURCE_REPOSITORIES variable,
+# so a mistyped or hostile source_repository cannot aim the cluster at
+# arbitrary code. Deciding WHICH commits of an allowed repo get here (copy-pr-
+# bot vetted pull-request/N branches only) is the invoker's job.
+
+run-name: >-
+  XPU-Heterogeneous-Remote ${{ inputs.source_repository }}@${{ inputs.source_sha }}
+  [${{ inputs.correlation_id }}]
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: 'owner/repo to build the images from'
+        required: true
+        type: string
+      source_sha:
+        description: 'Full 40-character commit SHA in source_repository'
+        required: true
+        type: string
+      correlation_id:
+        description: 'Unique id chosen by the invoker; echoed in run-name and report.json'
+        required: true
+        type: string
+      source_run_url:
+        description: 'URL of the invoking run, linked from this run''s summary'
+        required: false
+        type: string
+        default: ''
+      source_pr_number:
+        description: 'PR number in source_repository, for display only'
+        required: false
+        type: string
+        default: ''
+      build_nvidia_image:
+        description: "'true' builds the NVIDIA image from source_sha too; 'false' tests the nvcr.io nightly"
+        required: false
+        type: choice
+        options: ['false', 'true']
+        default: 'false'
+      gpu_tag:
+        description: 'vllm-runtime-nightly tag used when build_nvidia_image is false'
+        required: false
+        type: string
+        default: 'latest'
+
+permissions:
+  contents: read
+  pull-requests: read
+  # The report job lists this run's jobs.
+  actions: read
+
+# SHARED CONSTANT group -- the `concurrency:` mapping below must stay
+# byte-identical across ALL FIVE workflows that touch this hardware:
+#   pr-xpu-heterogeneous.yaml
+#   post-merge-xpu-heterogeneous.yaml
+#   nightly-xpu-heterogeneous.yaml
+#   xpu-heterogeneous-dispatch.yaml
+#   xpu-heterogeneous-remote.yaml      (this file)
+# A remote run is one more user of the same single slot; it must queue behind
+# (and in front of) the local ones, never alongside them. The invoker cancels
+# its remote run when it is itself cancelled, so a superseded upstream push does
+# not hold a place in this queue.
+#
+# cancel-in-progress: false + queue: max => up to 100 runs wait in FIFO order
+# and nothing is ever cancelled. queue: max is invalid with cancel-in-progress:
+# true. actionlint <=1.7.12 wrongly flags "queue" as an unknown key.
+concurrency:
+  group: xpu-heterog-hardware
+  cancel-in-progress: false
+  queue: max
+
+env:
+  REPORT_ARTIFACT: xpu-heterog-remote-report
+  REPORT_SCHEMA: '1'
+
+jobs:
+
+  # ==========================================================================
+  # Validate the request before any hardware is touched.
+  # ==========================================================================
+  authorize:
+    runs-on: xpu-heterogeneous-ubuntu-latest
+    steps:
+      - name: Validate dispatch inputs
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+          SOURCE_RUN_URL: ${{ inputs.source_run_url }}
+          SOURCE_PR_NUMBER: ${{ inputs.source_pr_number }}
+          # Space- or comma-separated owner/repo list. Repo variable so the list
+          # can change without a commit; the fallback is the prototype's pair.
+          ALLOWED: ${{ vars.XPU_REMOTE_SOURCE_REPOSITORIES || 'ai-dynamo/dynamo sandeep-maddipatla/dynamo' }}
+        run: |
+          set -euo pipefail
+
+          allowed=false
+          for repo in ${ALLOWED//,/ }; do
+            if [[ "${repo,,}" == "${SOURCE_REPOSITORY,,}" ]]; then allowed=true; fi
+          done
+          if [[ "${allowed}" != "true" ]]; then
+            echo "::error::source_repository '${SOURCE_REPOSITORY}' is not in XPU_REMOTE_SOURCE_REPOSITORIES (${ALLOWED})"
+            exit 1
+          fi
+          if [[ ! "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_sha must be a full 40-character lowercase commit SHA, got '${SOURCE_SHA}'"
+            exit 1
+          fi
+          # Restricted so it is safe inside run-name, artifact names and logs.
+          if [[ ! "${CORRELATION_ID}" =~ ^[A-Za-z0-9._-]{1,100}$ ]]; then
+            echo "::error::correlation_id must match [A-Za-z0-9._-]{1,100}, got '${CORRELATION_ID}'"
+            exit 1
+          fi
+          if [[ -n "${SOURCE_PR_NUMBER}" && ! "${SOURCE_PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            echo "::error::source_pr_number must be numeric, got '${SOURCE_PR_NUMBER}'"
+            exit 1
+          fi
+          if [[ -n "${SOURCE_RUN_URL}" && ! "${SOURCE_RUN_URL}" =~ ^https://github\.com/[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::source_run_url must be a https://github.com/ URL, got '${SOURCE_RUN_URL}'"
+            exit 1
+          fi
+
+          {
+            echo "### 🛰️ Remote XPU heterogeneous request"
+            echo "| Property | Value |"
+            echo "|----------|-------|"
+            printf '| Source | `%s@%s` |\n' "${SOURCE_REPOSITORY}" "${SOURCE_SHA}"
+            if [[ -n "${SOURCE_PR_NUMBER}" ]]; then
+              printf '| Source PR | https://github.com/%s/pull/%s |\n' "${SOURCE_REPOSITORY}" "${SOURCE_PR_NUMBER}"
+            fi
+            if [[ -n "${SOURCE_RUN_URL}" ]]; then
+              printf '| Invoking run | %s |\n' "${SOURCE_RUN_URL}"
+            fi
+            printf '| Harness | `%s@%s` |\n' "${GITHUB_REPOSITORY}" "${GITHUB_SHA}"
+            printf '| Correlation id | `%s` |\n' "${CORRELATION_ID}"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  run:
+    name: XPU Heterogeneous
+    needs: [authorize]
+    uses: ./.github/workflows/xpu-heterogeneous-run.yml
+    secrets: inherit
+    with:
+      phase: remote
+      # The invoker's changed-files already decided this commit needs testing,
+      # and the remote phase cannot run this repo's diff action against another
+      # repo's checkout. Required by guard for phase=remote.
+      force_all_tests: true
+      source_repository: ${{ inputs.source_repository }}
+      source_ref: ${{ inputs.source_sha }}
+      build_nvidia_image: ${{ inputs.build_nvidia_image }}
+      gpu_tag: ${{ inputs.gpu_tag }}
+
+  # Same contract as the other callers: a TOP-LEVEL `xpu-status-check`.
+  xpu-status-check:
+    runs-on: xpu-heterogeneous-ubuntu-latest
+    needs: [authorize, run]
+    if: always()
+    steps:
+      - name: Check the XPU heterogeneous pipeline result
+        env:
+          AUTHORIZE: ${{ needs.authorize.result }}
+          RESULT: ${{ needs.run.result }}
+        run: |
+          echo "authorize: ${AUTHORIZE}"
+          echo "xpu-heterogeneous-run result: ${RESULT}"
+          # skipped is NOT a pass here: the invoker asked for a test, and a
+          # skipped pipeline tested nothing.
+          if [[ "${AUTHORIZE}" != "success" || "${RESULT}" != "success" ]]; then
+            echo "::error::Remote XPU heterogeneous pipeline did not succeed (authorize=${AUTHORIZE}, run=${RESULT})"
+            exit 1
+          fi
+          echo "OK: remote XPU heterogeneous pipeline succeeded"
+
+  # ==========================================================================
+  # REPORT -- the one artifact the invoker reads back.
+  # ==========================================================================
+  # Last, so xpu-status-check has a conclusion to list. Never fails the run on
+  # its own account: every step is best-effort and a missing perf file is a row
+  # saying so, not an error. The upload is the exception -- without it the
+  # invoker can only show "see the remote run".
+  report:
+    runs-on: xpu-heterogeneous-ubuntu-latest
+    needs: [authorize, run, xpu-status-check]
+    if: always()
+    steps:
+      - name: Download test artifacts from this run
+        # Every epd-test-template leg uploads <test>-<run_id>-<attempt>,
+        # containing perf_summary.json. Image records match the pattern too and
+        # are simply ignored below.
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: '*-${{ github.run_id }}-${{ github.run_attempt }}'
+          path: test-artifacts
+
+      - name: List this run's jobs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | {name, status, conclusion, url: .html_url}' > jobs.jsonl
+          wc -l jobs.jsonl
+
+      - name: Build report
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_PR_NUMBER: ${{ inputs.source_pr_number }}
+          SOURCE_RUN_URL: ${{ inputs.source_run_url }}
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+          AUTHORIZE_RESULT: ${{ needs.authorize.result }}
+          PIPELINE_RESULT: ${{ needs.run.result }}
+          STATUS_CHECK_RESULT: ${{ needs.xpu-status-check.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          env = os.environ
+          run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+
+          jobs = []
+          p = pathlib.Path("jobs.jsonl")
+          if p.exists():
+              for line in p.read_text().splitlines():
+                  if line.strip():
+                      j = json.loads(line)
+                      # This job is still running while it writes the report.
+                      if j["name"] != "report":
+                          jobs.append(j)
+
+          tests = {}
+          for f in sorted(pathlib.Path("test-artifacts").glob("*/perf_summary.json")):
+              try:
+                  data = json.loads(f.read_text())
+              except Exception as e:  # malformed file: report it, do not fail
+                  data = {"error": f"unreadable perf_summary.json: {e}"}
+              tests[data.get("test_name") or f.parent.name] = data
+
+          ok = env["STATUS_CHECK_RESULT"] == "success"
+          report = {
+              "schema": int(env["REPORT_SCHEMA"]),
+              "correlation_id": env["CORRELATION_ID"],
+              "source_repository": env["SOURCE_REPOSITORY"],
+              "source_sha": env["SOURCE_SHA"],
+              "source_pr_number": env["SOURCE_PR_NUMBER"],
+              "source_run_url": env["SOURCE_RUN_URL"],
+              "harness_repository": env["GITHUB_REPOSITORY"],
+              "harness_sha": env["GITHUB_SHA"],
+              "run_id": env["GITHUB_RUN_ID"],
+              "run_attempt": env["GITHUB_RUN_ATTEMPT"],
+              "run_url": run_url,
+              "results": {
+                  "authorize": env["AUTHORIZE_RESULT"],
+                  "pipeline": env["PIPELINE_RESULT"],
+                  "xpu_status_check": env["STATUS_CHECK_RESULT"],
+              },
+              "conclusion": "success" if ok else "failure",
+              "jobs": jobs,
+              "tests": tests,
+          }
+          pathlib.Path("report/report.json").write_text(json.dumps(report, indent=2) + "\n")
+
+          icon = {"success": "✅", "failure": "❌", "cancelled": "🚫", "skipped": "⏭️"}
+          def fmt(v):
+              return "-" if v is None else (f"{v:g}" if isinstance(v, (int, float)) else str(v))
+
+          md = []
+          md.append(f"### {'✅' if ok else '❌'} XPU heterogeneous tests ({env['GITHUB_REPOSITORY']})")
+          md.append("")
+          md.append(f"Remote run: {run_url}  ")
+          md.append(f"Tested `{env['SOURCE_REPOSITORY']}@{env['SOURCE_SHA'][:12]}` "
+                    f"with harness `{env['GITHUB_REPOSITORY']}@{env['GITHUB_SHA'][:12]}`")
+          md.append("")
+          md.append("| Job | Result |")
+          md.append("|-----|--------|")
+          for j in jobs:
+              c = j.get("conclusion") or j.get("status") or "unknown"
+              md.append(f"| [{j['name']}]({j['url']}) | {icon.get(c, '•')} {c} |")
+          md.append("")
+          if tests:
+              md.append("| Test | OK req | Failed req | req/s | out tok/s | TTFT p50 ms | TPOT p50 ms | ITL p50 ms |")
+              md.append("|------|-------:|-----------:|------:|----------:|------------:|------------:|-----------:|")
+              for name, t in tests.items():
+                  if "error" in t:
+                      md.append(f"| {name} | {t['error']} |||||||")
+                      continue
+                  if t.get("type") == "functional":
+                      md.append(f"| {name} | functional test, no metrics |||||||")
+                      continue
+                  s = t.get("summary", {})
+                  md.append("| " + " | ".join([
+                      name,
+                      fmt(s.get("successful_requests")), fmt(s.get("failed_requests")),
+                      fmt(s.get("request_throughput_rps")), fmt(s.get("output_token_throughput_tps")),
+                      fmt(t.get("ttft_ms", {}).get("p50")), fmt(t.get("tpot_ms", {}).get("p50")),
+                      fmt(t.get("itl_ms", {}).get("p50")),
+                  ]) + " |")
+          else:
+              md.append("_No perf_summary.json found: no test leg produced one._")
+          md.append("")
+          pathlib.Path("report/report.md").write_text("\n".join(md) + "\n")
+          PY
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.REPORT_ARTIFACT }}
+          path: report/
+          if-no-files-found: error
+          retention-days: 14
