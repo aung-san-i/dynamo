@@ -377,26 +377,26 @@ const testCases = [
     desc: 'helm file triggers deploy'
   },
 
-  // Multi-Cluster Services registry module and chart
+  // XPU Tests
   {
-    file: 'deploy/global-discovery-mcs/internal/server/app.go',
-    expect: { core: false, operator: false, global_discovery_mcs: true },
-    desc: 'MCS module source triggers the MCS checks only'
+    file: '.github/workflows/pr-xpu-heterog.yaml',
+    expect: { core: false, vllm: true, examples: false },
+    desc: 'pr-xpu-heterog workflow triggers vllm'
   },
   {
-    file: 'deploy/global-discovery-mcs/.golangci.yml',
-    expect: { global_discovery_mcs: true },
-    desc: 'MCS module dotfile triggers the MCS checks'
+    file: '.github/workflows/epd-test-template.yml',
+    expect: { core: false, vllm: true, examples: false },
+    desc: 'epd-test-template workflow triggers vllm'
   },
   {
-    file: 'deploy/helm/charts/global-discovery-mcs/files/controller-role.yaml',
-    expect: { operator: false, global_discovery_mcs: true },
-    desc: 'MCS chart triggers the MCS checks'
+    file: '.ci/test/dynamo-heterog/k8s/tests/px-dn.yaml',
+    expect: { core: false, vllm: true, examples: false },
+    desc: 'heterogeneous vllm test manifest triggers vllm'
   },
   {
-    file: 'deploy/global-discovery-mcs/docs/api.md',
-    expect: { global_discovery_mcs: false, ignore: true },
-    desc: 'MCS documentation alone skips the MCS checks'
+    file: '.ci/test/dynamo-heterog/k8s/tests/pn-dx.yaml',
+    expect: { core: false, vllm: true, examples: false },
+    desc: 'heterogeneous vllm test manifest triggers vllm'
   },
 
   // Framework snapshot lifecycle: backend filter + that framework's checkpoint filter
