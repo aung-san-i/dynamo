@@ -134,6 +134,9 @@ ignore:
   # Fork-only registry retention workflow. Excluded from `ci` (and so from
   # every filter that reuses it); listed here so the coverage check passes.
   - '.github/workflows/xpu-image-retention.yaml'
+  # Fork-only Teams failure notifier. Excluded from `ci`; listed here so the
+  # coverage check passes.
+  - '.github/workflows/notify-teams-on-failure.yaml'
   - 'dev/*'
   - '.github/scripts/**'
   - '.github/ISSUE_TEMPLATE/**'
@@ -191,6 +194,9 @@ ci: &ci
   # builds or tests nothing, so a change to it alone must not start the XPU
   # pipeline.
   - '!.github/workflows/xpu-image-retention.yaml'
+  # Fork-only Teams failure notifier: posts an alert card and builds or tests
+  # nothing, so a change to it alone must not start the pipeline.
+  - '!.github/workflows/notify-teams-on-failure.yaml'
 
 core:
   - *ci
