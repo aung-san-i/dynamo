@@ -106,6 +106,19 @@ on:
         required: false
         type: string
         default: 'docker.io/library/busybox:1.36'
+      refresh_apt_layers:
+        description: >-
+          'true' rebuilds the XPU image's pre_runtime stage without the Docker
+          layer cache, so its apt-get steps install today's Ubuntu packages and
+          the license check sees them. The nightly passes 'true' (once a day);
+          PR, post-merge and dispatch builds keep 'false' and reuse the cache.
+          A cached apt layer is keyed on the RUN text, not on the Ubuntu
+          archive, so without this a package update (e.g. libsndfile1
+          1.2.2-1ubuntu5.24.04.2, 2026-11-30) never reaches a build whose
+          source has not changed.
+        required: false
+        type: string
+        default: 'false'
 
 permissions:
   contents: read
@@ -549,6 +562,9 @@ jobs:
       - name: Build XPU image
         id: build
         shell: bash
+        env:
+          REFRESH_APT_LAYERS: ${{ inputs.refresh_apt_layers }}
+          RENDERED: ${{ steps.render.outputs.rendered }}
         run: |
           set -x
 
@@ -560,10 +576,33 @@ jobs:
           echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
+          # Stages rebuilt without the layer cache (docker build --no-cache-filter):
+          #   licenses     always. The license check (licenses 5/5) costs about
+          #                4 s; a cached copy would report an old verdict.
+          #   pre_runtime  only when refresh_apt_layers == 'true' (the nightly).
+          #                Its apt-get steps then install today's Ubuntu
+          #                packages, and licenses re-checks them.
+          # docker silently ignores a filter that names no stage, so a renamed
+          # stage would turn this off unnoticed: fail instead.
+          case "${REFRESH_APT_LAYERS}" in
+            true)  NO_CACHE_STAGES=(licenses pre_runtime) ;;
+            false) NO_CACHE_STAGES=(licenses) ;;
+            *) echo "::error::Unknown refresh_apt_layers '${REFRESH_APT_LAYERS}' (expected 'true' or 'false')"; exit 1 ;;
+          esac
+          for stage in "${NO_CACHE_STAGES[@]}"; do
+            if ! grep -qiE "^FROM[[:space:]].*[[:space:]]AS[[:space:]]+${stage}[[:space:]]*$" "${RENDERED}"; then
+              echo "::error::Stage '${stage}' not found in ${RENDERED}; --no-cache-filter would be a no-op"
+              exit 1
+            fi
+          done
+          NO_CACHE_FILTER="$(IFS=,; echo "${NO_CACHE_STAGES[*]}")"
+          echo "Rebuilding without cache: ${NO_CACHE_FILTER}"
+
           docker build \
             --progress=plain \
+            --no-cache-filter "${NO_CACHE_FILTER}" \
             --tag "${IMAGE_TAG}" \
-            -f "${{ steps.render.outputs.rendered }}" \
+            -f "${RENDERED}" \
             . 2>&1 | tee build-xpu.log
 
           echo "### 🐳 XPU Image Built" >> "$GITHUB_STEP_SUMMARY"
@@ -572,6 +611,7 @@ jobs:
           echo "| Image Tag | \`${IMAGE_TAG}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| Framework | ${{ env.FRAMEWORK }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| Device | ${{ env.DEVICE }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Rebuilt without cache | ${NO_CACHE_FILTER} |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build XPU test image
         shell: bash

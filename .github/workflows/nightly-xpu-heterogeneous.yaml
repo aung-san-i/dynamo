@@ -110,6 +110,13 @@ jobs:
       # inputs.build_nvidia_image is empty, so `|| 'false'` supplies the default.
       build_nvidia_image: ${{ inputs.build_nvidia_image && 'true' || 'false' }}
       gpu_tag: ${{ inputs.gpu_tag || 'latest' }}
+      # Once a day, rebuild the XPU pre_runtime stage without the layer cache so
+      # its apt-get steps pick up today's Ubuntu packages and the license check
+      # sees them. Without it, a nightly on an unchanged main reused the
+      # 2026-11-30 apt layer for a week and never saw libsndfile1
+      # 1.2.2-1ubuntu5.24.04.2, which failed the license check on every fresh
+      # build. Costs a few minutes per nightly; PR builds keep the cache.
+      refresh_apt_layers: 'true'
 
   # Aggregate status, kept as a TOP-LEVEL job so its Checks API context is
   # `xpu-status-check` rather than `run / xpu-status-check`, identical to the

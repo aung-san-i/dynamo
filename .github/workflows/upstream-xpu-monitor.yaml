@@ -96,7 +96,18 @@ jobs:
           # Every known cause found in a failed job's log, from the causes in
           # XPU-CI-FAILURE-REPORT.md. One log can hold several.
           cause() {
-            local log="$1" m found=()
+            local log="$1" m n found=()
+            # License check (container/compliance/policy/validate.py). Every
+            # violation prints "  [ecosystem] name@version: reason (SPDX: ...)";
+            # the reasons below are all the ones validate.py can print. BuildKit
+            # prints each line twice, so de-duplicate. Without this, the
+            # libsndfile1 failure of 2026-12-01 fell through to
+            # "unclassified: ##[error]Process completed with exit code 1".
+            if m="$(grep -oE '\[(dpkg|python|rust|go|native)\] [^ ]+@[^ ]+: (contains denied license\(s\): \[[^]]*\]|no allowed license in expression[^(]*|license is UNKNOWN[^(]*|expression evaluates to denied[^(]*|could not parse SPDX expression[^(]*)' "${log}" \
+                | sed -E 's/ +$//' | cut -c1-200 | sort -u)" && [ -n "${m}" ]; then
+              n="$(wc -l <<<"${m}")"
+              found+=("license check: $(head -n 3 <<<"${m}" | awk '{ printf "%s%s", (NR > 1 ? " + " : ""), $0 }')$([ "${n}" -le 3 ] || echo " (+$(( n - 3 )) more)")")
+            fi
             if m="$(grep -m1 -oE "No module named '[^']+'" "${log}")"; then
               found+=("module missing from the XPU image: ${m}")
             fi
@@ -116,9 +127,23 @@ jobs:
               found+=("network trouble on the XPU runner")
             fi
             if [ "${#found[@]}" -eq 0 ]; then
-              # Job log lines start with a timestamp; drop it.
-              m="$(grep -m1 -E '##\[error\]|Error:|FAILED ' "${log}" \
-                | sed -E 's/^[0-9]{4}-[0-9T:.-]+Z //' | cut -c1-200 || true)"
+              # Job log lines start with a timestamp; drop it. Most specific
+              # first: BuildKit's "#N ERROR: ..." names the failing Dockerfile
+              # step (the rendered Dockerfile echoed by render.py only has
+              # indented `echo "ERROR: ...` lines, which this skips). Then the
+              # old pattern, minus GitHub's generic exit-code line, which says
+              # nothing; that line is the last resort.
+              # Next to the job log; RUNNER_TEMP is emptied after the job.
+              local plain="${log%.log}.plain.log"
+              sed -E 's/^[0-9]{4}-[0-9T:.-]+Z //' "${log}" > "${plain}"
+              m="$(grep -m1 -E '^#[0-9]+ ERROR: |^ERROR: failed to solve' "${plain}" | cut -c1-200 || true)"
+              if [ -z "${m}" ]; then
+                m="$(grep -E '##\[error\]|Error:|FAILED ' "${plain}" \
+                  | grep -m1 -vE '##\[error\]Process completed with exit code' | cut -c1-200 || true)"
+              fi
+              if [ -z "${m}" ]; then
+                m="$(grep -m1 -E '##\[error\]' "${plain}" | cut -c1-200 || true)"
+              fi
               found+=("unclassified: ${m:-no error line found}")
             fi
             local IFS=';'
@@ -244,6 +269,17 @@ jobs:
             echo "|---|---|---|---|"
             awk -F'\t' -v g="$1" '$1 == g { printf "| %s | %s | %s | %s |\n", $2, $3, $4, $5 }' "${rows}"
           }
+          # One line per failed XPU job and cause, as "<jobs>\t<cause>", most
+          # common first. A tested-fail detail is
+          # "**job** (failure): cause1;cause2<br>**job2** ...".
+          causes() {
+            awk -F'\t' '$1 == "tested-fail" { print $5 }' "${rows}" \
+              | sed 's/<br>/\n/g' \
+              | sed -E 's/^\*\*[^*]+\*\* \([a-z_]+\): //' \
+              | tr ';' '\n' | sed '/^[[:space:]]*$/d' \
+              | sort | uniq -c | sort -rn \
+              | sed -E 's/^ *([0-9]+) /\1\t/'
+          }
 
           {
             echo "## Upstream XPU runs in ${R}, created ${RANGE} UTC"
@@ -253,6 +289,14 @@ jobs:
             for g in tested-fail tested-pass not-tested file-error other running; do
               echo "| ${g} | $(count "${g}") |"
             done
+            if [ "$(count tested-fail)" -gt 0 ]; then
+              echo
+              echo "### Causes of the failed XPU jobs"
+              echo
+              echo "| Jobs | Cause |"
+              echo "|---|---|"
+              causes | awk -F'\t' '{ printf "| %s | %s |\n", $1, $2 }'
+            fi
             for g in tested-fail other file-error tested-pass running; do
               [ "$(count "${g}")" -gt 0 ] || continue
               echo
@@ -273,8 +317,16 @@ jobs:
           # Fail this run when an upstream XPU build or test job failed, so
           # GitHub sends its usual failure email. The summary above is
           # already written.
+          # The annotation names the top causes, so the failure email and the
+          # run page say WHAT failed without opening the summary.
           fails="$(count tested-fail)"
           if [ "${fails}" -gt 0 ]; then
-            echo "::error::${fails} upstream run(s) with a failed XPU build or test job in ${RANGE} UTC. See the job summary."
+            # awk, not head: head exits early and pipefail would turn the
+            # SIGPIPE of the stage before it into a failed step.
+            top="$(causes \
+              | awk -F'\t' 'NR <= 3 { printf "%s%sx %s", (NR > 1 ? "; " : ""), $1, substr($2, 1, 200) }')"
+            # Workflow-command escaping: % first, then CR and LF.
+            top="${top//'%'/%25}"; top="${top//$'\r'/%0D}"; top="${top//$'\n'/%0A}"
+            echo "::error::${fails} upstream run(s) with a failed XPU build or test job in ${RANGE} UTC. Top causes: ${top:-none found}. See the job summary."
             exit 1
           fi
