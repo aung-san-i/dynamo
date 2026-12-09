@@ -56,13 +56,13 @@
       "platform": "linux/amd64"
     },
     {
-      "baseline_digest": "sha256:cb55d8cffeb1851c552c4b002a5e8be21daa99a51a678d53c57f271e7c16b3f0",
+      "baseline_digest": "sha256:93ce21e9347e3087b2292dda4b3e3a64aa9b40a1d2155f658d7c4263ea376e6f",
       "baseline_image": "vllm/vllm-openai-xpu",
-      "baseline_sbom": "vllm-openai-xpu@cb55d8cf-amd64.cdx.json",
-      "baseline_tag": "v0.34.0",
-      "from_digest": "sha256:cb55d8cffeb1851c552c4b002a5e8be21daa99a51a678d53c57f271e7c16b3f0",
+      "baseline_sbom": "vllm-openai-xpu@93ce21e9-amd64.cdx.json",
+      "baseline_tag": "v0.35.0",
+      "from_digest": "sha256:93ce21e9347e3087b2292dda4b3e3a64aa9b40a1d2155f658d7c4263ea376e6f",
       "from_image": "vllm/vllm-openai-xpu",
-      "from_tag": "v0.34.0",
+      "from_tag": "v0.35.0",
       "platform": "linux/amd64"
     },
     {
@@ -192,6 +192,6 @@
     "platform": "platform pinned for layer-prefix verification, e.g. linux/amd64"
   },
   "format": "CycloneDX 1.6 JSON, slim filter (drop properties/hashes/dependencies; keep evidence). Hard cap 5 MB per file.",
-  "generated_at": "2026-11-19T10:34:15+00:00",
+  "generated_at": "2026-12-09T02:07:35+00:00",
   "schema_version": 2
 }
