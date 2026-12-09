@@ -25,6 +25,9 @@ cryptography>=50.0.0
 # requires, at an older patch release. Pin it so the --no-deps install moves it
 # to the current patch release. dnspython has no required dependencies.
 dnspython==2.9.2
+# Direct runtime dependency for video encoding in dynamo.common.utils.video_utils
+# (previously pulled in transitively via vllm-omni).
+imageio==2.38.2
 imageio-ffmpeg>=0.6.0  # binary skipped per --no-binary directive at top of file
 # Held at 0.5.6: 0.5.7.post1 moved the in-process adapter that vLLM's
 # LMCacheConnectorV1 imports and 0.5.8rc1 removed it. The CUDA image adapts 0.5.6
@@ -78,6 +81,9 @@ PyNvVideoCodec==2.2.4
 # Dynamo installs with --no-deps, so declare the shared image-cache client
 # explicitly instead of relying on LMCache's unbounded transitive dependency.
 redis>=6.2.0,<9.0.0
+# Direct runtime dependency for dynamo.vllm --realtime 24->16 kHz resampling
+# (previously pulled in transitively via vllm-omni).
+scipy==1.18.1
 # The upstream vllm-openai base installs uv as a Python distribution. Nothing on
 # the runtime path imports it; refresh it to the current release line. uv has no
 # dependencies.
