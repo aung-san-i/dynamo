@@ -1193,8 +1193,13 @@ jobs:
           # Runs inside the per-node pod. crictl is the NODE's binary, reached
           # through chroot, so it talks to the runtime the kubelet uses with the
           # node's own /etc/crictl.yaml. A missing crictl or an unreachable
-          # runtime exits 2 rather than reporting "absent": an empty image list
-          # from a broken crictl would otherwise read as nothing to clean.
+          # runtime exits 2 rather than reporting "absent", so a broken crictl
+          # never reads as nothing to clean.
+          # Presence is tested with `crictl inspecti`, not `crictl images <ref>`:
+          # containerd's CRI ignores the image filter in ListImages, so
+          # `crictl images --quiet <ref>` lists every image on the node even when
+          # <ref> is absent (crictl v1.34.0). The cleanup then retried rmi on an
+          # image that was never there and failed with "still in use".
           # rmi is retried because a container the kubelet has not yet garbage
           # collected still holds the image for a few seconds after its pod is
           # deleted.
@@ -1208,8 +1213,8 @@ jobs:
           fi
           i=0
           while :; do
-            ids=$(chroot /host crictl images --quiet "$IMAGE") || { echo "crictl images failed"; exit 2; }
-            if [ -z "$ids" ]; then
+            chroot /host crictl info >/dev/null 2>&1 || { echo "crictl cannot reach the container runtime"; exit 2; }
+            if ! chroot /host crictl inspecti "$IMAGE" >/dev/null 2>&1; then
               echo "absent: $IMAGE"
               exit 0
             fi
