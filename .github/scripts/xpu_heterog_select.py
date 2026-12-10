@@ -9,15 +9,20 @@ Two separate questions, answered separately:
 
   needs_*  What the CHANGED FILES require (the path table). Computed whenever
            there is a diff, even when nothing runs, so xpu-status-check can
-           fail a PR whose files need XPU tests but that carries no test label.
-  run_*    What THIS RUN executes, from the test mode guard resolved:
-             none    no test label            -> nothing runs
-             paths   label `xpu`              -> the path table decides
-             all     label `xpu-test:all`,    -> vLLM and SGLang, in full
-                     post-merge, nightly,
-                     sync PR, bare slash
-             vllm    /run_xpu_heterog vllm    -> vLLM only
-             sglang  /run_xpu_heterog sglang  -> SGLang only
+           fail a PR whose files need XPU tests that its labels did not ask for.
+  run_*    What THIS RUN executes, from the test mode guard resolved. Each
+           label runs its own framework and nothing else:
+             none    no test label                  -> nothing runs
+             vllm    label `xpu-test:vllm`,         -> vLLM only
+                     /run_xpu_heterog vllm
+             sglang  label `xpu-test:sglang`,       -> SGLang only
+                     /run_xpu_heterog sglang
+             all     both labels, post-merge,       -> vLLM and SGLang
+                     nightly, sync PR, bare slash
+  missing_tests
+           The frameworks the changed files need but this run did not test
+           ("vLLM", "SGLang", "vLLM,SGLang" or empty). xpu-status-check fails
+           when it is not empty.
 
 The path table is the `core`, `vllm` and `sglang` filters of
 .github/filters.yaml, with one refinement: `core` lists container/context.yaml,
@@ -44,7 +49,7 @@ CONTEXT_YAML = "container/context.yaml"
 BLOCK_SELECTS = {"vllm": "vllm", "sglang": "sglang", "trtllm": None, "triton": None}
 TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-MODES = ("none", "paths", "all", "vllm", "sglang")
+MODES = ("none", "all", "vllm", "sglang")
 
 
 def top_key_by_line(text: str) -> list:
@@ -148,19 +153,31 @@ def path_table(core: bool, vllm: bool, sglang: bool, files_dir: str, base: str) 
 def select(mode: str, paths: dict) -> dict:
     needs_vllm = paths["core"] or paths["vllm"]
     needs_sglang = paths["core"] or paths["sglang"]
+    # Downstream jobs gate on `core || vllm` (vLLM half) and `core || sglang`
+    # (SGLang half), so a single-framework mode keeps core off.
     run = {
         "none": (False, False, False),
-        "paths": (paths["core"], paths["vllm"], paths["sglang"]),
         "all": (True, True, True),
         "vllm": (False, True, False),
         "sglang": (False, False, True),
     }[mode]
+    ran_vllm = run[0] or run[1]
+    ran_sglang = run[0] or run[2]
+    missing = [
+        name
+        for name, needed, ran in (
+            ("vLLM", needs_vllm, ran_vllm),
+            ("SGLang", needs_sglang, ran_sglang),
+        )
+        if needed and not ran
+    ]
     return {
         "run_core": run[0],
         "run_vllm": run[1],
         "run_sglang": run[2],
         "needs_vllm": needs_vllm,
         "needs_sglang": needs_sglang,
+        "missing_tests": ",".join(missing),
     }
 
 
@@ -193,7 +210,9 @@ def main() -> int:
 
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         for key, value in result.items():
-            out.write(f"{key}={'true' if value else 'false'}\n")
+            if isinstance(value, bool):
+                value = "true" if value else "false"
+            out.write(f"{key}={value}\n")
 
     def yes(value: bool) -> str:
         return "yes" if value else "no"
@@ -206,6 +225,8 @@ def main() -> int:
         f"| Runs in this run (mode `{mode}`) | {yes(result['run_core'] or result['run_vllm'])} | {yes(result['run_core'] or result['run_sglang'])} |",
         "",
         f"Path filters: core={yes(paths['core'])}, vllm={yes(paths['vllm'])}, sglang={yes(paths['sglang'])}. {paths['note']}",
+        "",
+        f"Needed but not tested: {result['missing_tests'] or 'none'}",
         "",
     ]
     print("\n".join(summary))
@@ -241,48 +262,56 @@ def self_test() -> int:
         (classify_context({"trtllm", "triton"}), (False, False, False)),
         (classify_context({"dynamo"}), (True, False, False)),
         (classify_context({"vllm", "sglang"}), (False, True, True)),
-        (
-            select("none", {"core": True, "vllm": False, "sglang": False}),
-            {
-                "run_core": False,
-                "run_vllm": False,
-                "run_sglang": False,
-                "needs_vllm": True,
-                "needs_sglang": True,
-            },
-        ),
-        (
-            select("paths", {"core": False, "vllm": False, "sglang": True}),
-            {
-                "run_core": False,
-                "run_vllm": False,
-                "run_sglang": True,
-                "needs_vllm": False,
-                "needs_sglang": True,
-            },
-        ),
-        (
-            select("all", {"core": False, "vllm": False, "sglang": False}),
-            {
-                "run_core": True,
-                "run_vllm": True,
-                "run_sglang": True,
-                "needs_vllm": False,
-                "needs_sglang": False,
-            },
-        ),
-        (
-            select("sglang", {"core": False, "vllm": False, "sglang": False})[
-                "run_sglang"
-            ],
-            True,
-        ),
     ]
     for got, expected in checks:
         if got != expected:
             failed += 1
             print(f"FAIL {got} != {expected}")
-    print(f"{len(cases) + len(checks) - failed}/{len(cases) + len(checks)} passed")
+
+    # Every label combination against every kind of change. Columns: what the
+    # vLLM half runs (core||vllm), what the SGLang half runs (core||sglang),
+    # and what xpu-status-check is told is missing.
+    files = {
+        "sglang-only": {"core": False, "vllm": False, "sglang": True},
+        "vllm-only": {"core": False, "vllm": True, "sglang": False},
+        "core": {"core": True, "vllm": False, "sglang": False},
+        "docs": {"core": False, "vllm": False, "sglang": False},
+    }
+    matrix = [
+        # (mode, change, runs vLLM, runs SGLang, missing_tests)
+        ("none", "sglang-only", False, False, "SGLang"),
+        ("none", "vllm-only", False, False, "vLLM"),
+        ("none", "core", False, False, "vLLM,SGLang"),
+        ("none", "docs", False, False, ""),
+        ("vllm", "sglang-only", True, False, "SGLang"),
+        ("vllm", "vllm-only", True, False, ""),
+        ("vllm", "core", True, False, "SGLang"),
+        ("vllm", "docs", True, False, ""),
+        ("sglang", "sglang-only", False, True, ""),
+        ("sglang", "vllm-only", False, True, "vLLM"),
+        ("sglang", "core", False, True, "vLLM"),
+        ("sglang", "docs", False, True, ""),
+        ("all", "sglang-only", True, True, ""),
+        ("all", "vllm-only", True, True, ""),
+        ("all", "core", True, True, ""),
+        ("all", "docs", True, True, ""),
+    ]
+    for mode, change, want_vllm, want_sglang, want_missing in matrix:
+        got = select(mode, files[change])
+        runs_vllm = got["run_core"] or got["run_vllm"]
+        runs_sglang = got["run_core"] or got["run_sglang"]
+        if (runs_vllm, runs_sglang, got["missing_tests"]) != (
+            want_vllm,
+            want_sglang,
+            want_missing,
+        ):
+            failed += 1
+            print(
+                f"FAIL mode={mode} change={change}: vllm={runs_vllm} "
+                f"sglang={runs_sglang} missing='{got['missing_tests']}'"
+            )
+    total = len(cases) + len(checks) + len(matrix)
+    print(f"{total - failed}/{total} passed")
     return 1 if failed else 0
 
 

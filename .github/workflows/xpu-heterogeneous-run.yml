@@ -106,13 +106,18 @@ on:
         required: false
         type: string
         default: 'docker.io/library/busybox:1.36'
-    # Read by pr-xpu-heterogeneous.yaml's xpu-status-check: a run that tested
-    # nothing because the PR has no test label must still fail the merge gate
-    # when the changed files need XPU tests.
+    # Read by pr-xpu-heterogeneous.yaml's xpu-status-check: a run that did not
+    # test a framework the changed files need (its label was missing) must
+    # still fail the merge gate.
     outputs:
       test_mode:
-        description: 'none | paths | all | vllm | sglang (see guard)'
+        description: 'none | vllm | sglang | all (see guard)'
         value: ${{ jobs.guard.outputs.test_mode }}
+      missing_tests:
+        description: >-
+          Frameworks the changed files need but this run did not test
+          ('vLLM', 'SGLang', 'vLLM,SGLang' or empty)
+        value: ${{ jobs.changed-files.outputs.missing_tests }}
       needs_vllm:
         description: "'true' when the changed files require the vLLM tests"
         value: ${{ jobs.changed-files.outputs.needs_vllm }}
@@ -131,11 +136,14 @@ jobs:
   # ============================================================================
   # TEST MODE -- which tests this run executes (changed-files applies it):
   #
+  # Each label runs its own framework's jobs and nothing else.
+  #
   #   PR labels / trigger                 test_mode  runs
   #   ----------------------------------  ---------  -------------------------
   #   no test label                       none       nothing
-  #   `xpu`                               paths      what the path table needs
-  #   `xpu-test:all` (wins over `xpu`)    all        vLLM and SGLang, in full
+  #   `xpu-test:vllm`                     vllm       the vLLM jobs only
+  #   `xpu-test:sglang`                   sglang     the SGLang jobs only
+  #   both labels                         all        vLLM and SGLang
   #   /run_xpu_heterog [all]              all        vLLM and SGLang, once
   #   /run_xpu_heterog vllm | sglang      vllm|sglang that framework, once
   #   sync/upstream-* PR (force_all)      all        everything
@@ -145,11 +153,12 @@ jobs:
   # pr-xpu-heterogeneous-label.yaml after a label change replays the OLD payload,
   # so only the API sees the label that was just added or removed.
   #
-  # `none` still runs changed-files, so xpu-status-check can fail a PR whose
-  # files need the tests but that carries no label.
+  # A PR run always diffs the PR (changed-files), whatever its labels, so
+  # xpu-status-check can fail a PR whose files need a framework that no label
+  # asked for (output missing_tests).
   #
-  # A slash command no longer needs the `xpu` label: the comment is itself the
-  # request, from an owner/member/collaborator (checked in the caller).
+  # A slash command needs no label: the comment is itself the request, from an
+  # owner/member/collaborator (checked in the caller).
   #
   # No `if:` here any more. The slash-command authorization gate (comment body
   # prefix + OWNER/MEMBER/COLLABORATOR) belongs to the trigger that can actually
@@ -165,7 +174,7 @@ jobs:
   guard:
     runs-on: ${{ inputs.runner }}
     outputs:
-      # none | paths | all | vllm | sglang -- see the table above.
+      # none | vllm | sglang | all -- see the table above.
       test_mode: ${{ steps.pr-info.outputs.test_mode }}
       checkout_ref: ${{ steps.pr-info.outputs.checkout_ref }}
       # "true" only when this run should build a fresh NVIDIA image — either
@@ -196,9 +205,10 @@ jobs:
           # Test mode from a PR's labels. NOT best-effort, unlike the NVIDIA
           # label below: this decides whether the PR is tested at all, so an API
           # failure fails the run instead of guessing.
-          #   xpu-test:all -> all   (wins when both labels are present)
-          #   xpu          -> paths
-          #   neither      -> none
+          #   xpu-test:vllm + xpu-test:sglang -> all
+          #   xpu-test:vllm                   -> vllm
+          #   xpu-test:sglang                 -> sglang
+          #   neither                         -> none
           mode_from_labels() {
             local pr_number="$1" pr_json
             if ! pr_json=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}"); then
@@ -206,18 +216,20 @@ jobs:
               return 1
             fi
             jq -r '[.labels[].name] as $l
-                   | if ($l | any(.[]; . == "xpu-test:all")) then "all"
-                     elif ($l | any(.[]; . == "xpu")) then "paths"
+                   | ($l | any(.[]; . == "xpu-test:vllm")) as $v
+                   | ($l | any(.[]; . == "xpu-test:sglang")) as $s
+                   | if $v and $s then "all"
+                     elif $v then "vllm"
+                     elif $s then "sglang"
                      else "none" end' <<< "${pr_json}"
           }
 
           report_mode() {
             case "$1" in
-              none)   echo "⏭️ No test label (\`xpu\` or \`xpu-test:all\`) – no XPU tests run. xpu-status-check fails if the changed files need them." ;;
-              paths)  echo "🏷️ Label \`xpu\` – the path table decides which tests run" ;;
-              all)    echo "🏷️ Running vLLM and SGLang in full" ;;
-              vllm)   echo "💬 Slash command – vLLM only" ;;
-              sglang) echo "💬 Slash command – SGLang only" ;;
+              none)   echo "⏭️ No test label (\`xpu-test:vllm\` / \`xpu-test:sglang\`) – no XPU tests run. xpu-status-check fails if the changed files need them." ;;
+              all)    echo "🏷️ Running vLLM and SGLang" ;;
+              vllm)   echo "🏷️ vLLM tests only (SGLang jobs skipped)" ;;
+              sglang) echo "🏷️ SGLang tests only (vLLM jobs skipped)" ;;
             esac
           }
 
@@ -445,6 +457,9 @@ jobs:
       # What the CHANGED FILES require, whatever ran. For xpu-status-check.
       needs_vllm: ${{ steps.select.outputs.needs_vllm }}
       needs_sglang: ${{ steps.select.outputs.needs_sglang }}
+      # Frameworks needed but not tested ('' when none). xpu-status-check fails
+      # when it is not empty.
+      missing_tests: ${{ steps.select.outputs.missing_tests }}
       docker_image_gpu: ${{ steps.shared-images.outputs.docker_image_gpu }}
       # Immutable form of docker_image_gpu (repo:YYYYMMDD-sha) plus its digest,
       # recorded for provenance. Empty if :latest could not be resolved.
@@ -458,10 +473,15 @@ jobs:
           ref: ${{ needs.guard.outputs.checkout_ref }}
           fetch-depth: 0
       - name: Check for changes
-        # Only the two modes that read the path table diff the PR. `all`, `vllm`
-        # and `sglang` run a fixed set, so the diff action never runs on a push
-        # to main or a cron tick where there is no PR base to diff against.
-        if: needs.guard.outputs.test_mode == 'paths' || needs.guard.outputs.test_mode == 'none'
+        # Every PR run diffs the PR, whatever its labels, so xpu-status-check
+        # knows what the files need (pull_request, and the copy-pr-bot push to
+        # pull-request/N). Not diffed: a slash command (its argument decides),
+        # a forced sync PR, and post-merge / nightly, where there is no PR base
+        # to diff against.
+        if: >-
+          inputs.phase == 'pre-merge' &&
+          github.event_name != 'issue_comment' &&
+          !inputs.force_all_tests
         id: changes
         uses: ./.github/actions/changed-files
         with:
