@@ -94,6 +94,9 @@ outputs:
   merge_base_sha:
     description: 'True PR merge-base SHA for push-to-pull-request/N events; empty otherwise. Used as the stable OSRB diff baseline starting point.'
     value: ${{ steps.merge-base.outputs.base_sha }}
+  output_dir:
+    description: 'Directory holding the per-filter <filter>_all_modified_files.json lists. Read by xpu-heterogeneous-run.yml to split container/context.yaml changes by framework block.'
+    value: ${{ steps.output-dir.outputs.path }}
 
 runs:
   using: "composite"

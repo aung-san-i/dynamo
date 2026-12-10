@@ -56,11 +56,11 @@ on:
         type: string
       force_all_tests:
         description: >-
-          Skip diff-based gating and treat core+vllm as changed. Post-merge and
-          nightly pass true (there is no PR base to diff against, and a nightly
-          must run even on a quiet day). Pre-merge passes true only for the
-          slash-command path, matching the previous
-          `event_name == schedule || event_name == issue_comment` expression.
+          Run vLLM and SGLang in full, whatever the labels and the diff say
+          (test mode `all`). Post-merge and nightly pass true (there is no PR
+          base to diff against, and a nightly must run even on a quiet day).
+          Pre-merge passes true only for sync/upstream-* branches. A slash
+          command does not need it: its argument picks the mode (see guard).
         required: false
         type: boolean
         default: false
@@ -106,6 +106,19 @@ on:
         required: false
         type: string
         default: 'docker.io/library/busybox:1.36'
+    # Read by pr-xpu-heterogeneous.yaml's xpu-status-check: a run that tested
+    # nothing because the PR has no test label must still fail the merge gate
+    # when the changed files need XPU tests.
+    outputs:
+      test_mode:
+        description: 'none | paths | all | vllm | sglang (see guard)'
+        value: ${{ jobs.guard.outputs.test_mode }}
+      needs_vllm:
+        description: "'true' when the changed files require the vLLM tests"
+        value: ${{ jobs.changed-files.outputs.needs_vllm }}
+      needs_sglang:
+        description: "'true' when the changed files require the SGLang tests"
+        value: ${{ jobs.changed-files.outputs.needs_sglang }}
 
 permissions:
   contents: read
@@ -114,9 +127,29 @@ permissions:
 jobs:
 
   # ============================================================================
-  # GATE – resolve the checkout ref, the xpu label and the NVIDIA build choice.
+  # GATE – resolve the checkout ref, the test mode and the NVIDIA build choice.
   # ============================================================================
-  # The "xpu" label gate applies to the pre-merge slash-command path only.
+  # TEST MODE -- which tests this run executes (changed-files applies it):
+  #
+  #   PR labels / trigger                 test_mode  runs
+  #   ----------------------------------  ---------  -------------------------
+  #   no test label                       none       nothing
+  #   `xpu`                               paths      what the path table needs
+  #   `xpu-test:all` (wins over `xpu`)    all        vLLM and SGLang, in full
+  #   /run_xpu_heterog [all]              all        vLLM and SGLang, once
+  #   /run_xpu_heterog vllm | sglang      vllm|sglang that framework, once
+  #   sync/upstream-* PR (force_all)      all        everything
+  #   post-merge, nightly                 all        everything
+  #
+  # Labels are read from the API, not the event payload: a run re-run by
+  # pr-xpu-heterogeneous-label.yaml after a label change replays the OLD payload,
+  # so only the API sees the label that was just added or removed.
+  #
+  # `none` still runs changed-files, so xpu-status-check can fail a PR whose
+  # files need the tests but that carries no label.
+  #
+  # A slash command no longer needs the `xpu` label: the comment is itself the
+  # request, from an owner/member/collaborator (checked in the caller).
   #
   # No `if:` here any more. The slash-command authorization gate (comment body
   # prefix + OWNER/MEMBER/COLLABORATOR) belongs to the trigger that can actually
@@ -132,7 +165,8 @@ jobs:
   guard:
     runs-on: ${{ inputs.runner }}
     outputs:
-      has_xpu_label: ${{ steps.pr-info.outputs.has_xpu_label }}
+      # none | paths | all | vllm | sglang -- see the table above.
+      test_mode: ${{ steps.pr-info.outputs.test_mode }}
       checkout_ref: ${{ steps.pr-info.outputs.checkout_ref }}
       # "true" only when this run should build a fresh NVIDIA image — either
       # because build_nvidia_image=='true', or because the mode is 'pr-label'
@@ -155,7 +189,38 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
           PHASE: ${{ inputs.phase }}
           BUILD_NVIDIA_MODE: ${{ inputs.build_nvidia_image }}
+          FORCE_ALL: ${{ inputs.force_all_tests }}
+          # Via env so the comment text reaches bash as data, never as script.
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
         run: |
+          # Test mode from a PR's labels. NOT best-effort, unlike the NVIDIA
+          # label below: this decides whether the PR is tested at all, so an API
+          # failure fails the run instead of guessing.
+          #   xpu-test:all -> all   (wins when both labels are present)
+          #   xpu          -> paths
+          #   neither      -> none
+          mode_from_labels() {
+            local pr_number="$1" pr_json
+            if ! pr_json=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}"); then
+              echo "::error::Could not read labels for PR #${pr_number}; cannot decide which XPU tests to run" >&2
+              return 1
+            fi
+            jq -r '[.labels[].name] as $l
+                   | if ($l | any(.[]; . == "xpu-test:all")) then "all"
+                     elif ($l | any(.[]; . == "xpu")) then "paths"
+                     else "none" end' <<< "${pr_json}"
+          }
+
+          report_mode() {
+            case "$1" in
+              none)   echo "⏭️ No test label (\`xpu\` or \`xpu-test:all\`) – no XPU tests run. xpu-status-check fails if the changed files need them." ;;
+              paths)  echo "🏷️ Label \`xpu\` – the path table decides which tests run" ;;
+              all)    echo "🏷️ Running vLLM and SGLang in full" ;;
+              vllm)   echo "💬 Slash command – vLLM only" ;;
+              sglang) echo "💬 Slash command – SGLang only" ;;
+            esac
+          }
+
           # Reads the build_nvidia_image label off a PR. Best-effort by design:
           # an API failure prints a warning and yields "false", so a registry or
           # token hiccup falls back to the pinned GPU image instead of failing
@@ -231,7 +296,7 @@ jobs:
           # GITHUB_EVENT_NAME == "schedule" branch; post-merge is new and shares
           # it because "test this commit, no diff gating" is the same contract.
           if [[ "${PHASE}" != "pre-merge" ]]; then
-            echo "has_xpu_label=true" >> "$GITHUB_OUTPUT"
+            echo "test_mode=all" >> "$GITHUB_OUTPUT"
             echo "checkout_ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
             BUILD_NVIDIA="$(resolve_nvidia "")"
             echo "build_nvidia_image=${BUILD_NVIDIA}" >> "$GITHUB_OUTPUT"
@@ -247,15 +312,25 @@ jobs:
 
           # ---- pre-merge, copy-pr-bot push to pull-request/N ----------------
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
-            echo "has_xpu_label=true" >> "$GITHUB_OUTPUT"
             echo "checkout_ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-            # The push path deliberately skips the xpu label gate, but the
-            # NVIDIA build is opt-in, so its label still has to be looked up.
+            # The copy of a fork PR follows the same label rule as the PR
+            # itself, so the labels are read off the PR the branch belongs to.
             # Recover the PR number from the pull-request/N branch name.
             PR_FROM_BRANCH=""
             if [[ "${GITHUB_REF_NAME}" =~ ^pull-request/([0-9]+)$ ]]; then
               PR_FROM_BRANCH="${BASH_REMATCH[1]}"
             fi
+            if [[ -z "${PR_FROM_BRANCH}" ]]; then
+              echo "::error::Push to ${GITHUB_REF_NAME} is not a pull-request/N branch; no PR to read test labels from"
+              exit 1
+            fi
+            if [[ "${FORCE_ALL}" == "true" ]]; then
+              TEST_MODE=all
+            else
+              TEST_MODE="$(mode_from_labels "${PR_FROM_BRANCH}")"
+            fi
+            echo "test_mode=${TEST_MODE}" >> "$GITHUB_OUTPUT"
+            report_mode "${TEST_MODE}"
             echo "pr_number=${PR_FROM_BRANCH}" >> "$GITHUB_OUTPUT"
             BUILD_NVIDIA="$(resolve_nvidia "${PR_FROM_BRANCH}")"
             echo "build_nvidia_image=${BUILD_NVIDIA}" >> "$GITHUB_OUTPUT"
@@ -270,12 +345,18 @@ jobs:
           # .issue.number, so without this branch every PR run would die on
           # "Could not resolve pull request number" and report red forever.
           #
-          # No xpu label gate here, matching the push branch above. This path
-          # backs a REQUIRED status check, so it must reach a verdict on its own;
-          # a label a human forgot to apply would otherwise read as a pass. The
-          # label keeps its meaning on the slash-command path below.
+          # The labels pick the test mode (table above guard). This path backs a
+          # REQUIRED status check, so a missing label must not read as a pass:
+          # mode `none` still diffs the PR, and xpu-status-check fails when the
+          # changed files need tests that no label asked for.
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
-            echo "has_xpu_label=true" >> "$GITHUB_OUTPUT"
+            if [[ "${FORCE_ALL}" == "true" ]]; then
+              TEST_MODE=all
+            else
+              TEST_MODE="$(mode_from_labels "${PR_NUMBER_EVENT}")"
+            fi
+            echo "test_mode=${TEST_MODE}" >> "$GITHUB_OUTPUT"
+            report_mode "${TEST_MODE}"
             # The PR head, NOT GITHUB_SHA. On a pull_request event GITHUB_SHA is
             # GitHub's own refs/pull/N/merge commit, which exists only inside the
             # run and is never what lands. sync-upstream.yaml already merges the
@@ -311,9 +392,29 @@ jobs:
           PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
 
-          # Check for xpu label
-          HAS_XPU=$(jq -r '[.labels[].name] | any(. == "xpu")' <<< "${PR_JSON}")
-          echo "has_xpu_label=${HAS_XPU}" >> "$GITHUB_OUTPUT"
+          # The argument picks the mode; labels do not matter here. The comment
+          # runs once and leaves the PR's labels alone.
+          #   /run_xpu_heterog            -> all
+          #   /run_xpu_heterog all        -> all
+          #   /run_xpu_heterog vllm       -> vllm only
+          #   /run_xpu_heterog sglang     -> sglang only
+          # Only the first line counts; anything else after the command fails
+          # loudly rather than silently running everything.
+          FIRST_LINE="$(printf '%s\n' "${COMMENT_BODY}" | head -n 1 | tr -d '\r')"
+          read -r _SLASH_CMD SLASH_ARG _SLASH_REST <<< "${FIRST_LINE}" || true
+          case "${SLASH_ARG:-all}" in
+            all|vllm|sglang) TEST_MODE="${SLASH_ARG:-all}" ;;
+            *)
+              echo "::error::Unknown argument '${SLASH_ARG}' to ${_SLASH_CMD} (expected all, vllm or sglang)"
+              exit 1
+              ;;
+          esac
+          if [[ -n "${_SLASH_REST:-}" ]]; then
+            echo "::error::${_SLASH_CMD} takes one argument (all, vllm or sglang); got '${SLASH_ARG} ${_SLASH_REST}'"
+            exit 1
+          fi
+          echo "test_mode=${TEST_MODE}" >> "$GITHUB_OUTPUT"
+          report_mode "${TEST_MODE}"
           # Reuse the PR_JSON already fetched above rather than re-querying.
           BUILD_NVIDIA=$(nvidia_from_json "${PR_JSON}")
           echo "build_nvidia_image=${BUILD_NVIDIA}" >> "$GITHUB_OUTPUT"
@@ -321,11 +422,7 @@ jobs:
           CHECKOUT_REF="refs/pull/${PR_NUMBER}/head"
           CHECKOUT_SHA=$(jq -r '.head.sha' <<< "${PR_JSON}")
           echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
-          if [[ "${HAS_XPU}" == "true" ]]; then
-            echo "✅ PR #${PR_NUMBER} has 'xpu' label – running XPU CI at ${CHECKOUT_REF} (${CHECKOUT_SHA})"
-          else
-            echo "⏭️ PR #${PR_NUMBER} does not have 'xpu' label – skipping XPU CI"
-          fi
+          echo "PR #${PR_NUMBER}; running XPU CI (${TEST_MODE}) at ${CHECKOUT_REF} (${CHECKOUT_SHA})"
 
   # ============================================================================
   # CHANGE DETECTION
@@ -333,18 +430,21 @@ jobs:
 
   changed-files:
     needs: [guard]
-    if: needs.guard.outputs.has_xpu_label == 'true'
+    # No `if`: it runs in every test mode, `none` included, because the merge
+    # gate needs needs_vllm / needs_sglang even when nothing is tested.
     runs-on: ${{ inputs.runner }}
     outputs:
-      # force_all_tests replaces the former
-      #   github.event_name == 'schedule' || github.event_name == 'issue_comment'
-      # expression. Same truth table for the two pre-existing phases — the
-      # pre-merge caller passes `github.event_name == 'issue_comment'`, and the
-      # nightly caller passes true — but now post-merge can opt in too, and the
-      # condition is visible at the call site instead of buried here.
-      core: ${{ inputs.force_all_tests && 'true' || steps.changes.outputs.core }}
-      vllm: ${{ inputs.force_all_tests && 'true' || steps.changes.outputs.vllm }}
-      sglang: ${{ steps.changes.outputs.sglang }}
+      # What THIS RUN executes -- the test mode applied to the path table by
+      # .github/scripts/xpu_heterog_select.py. Every downstream job gates on
+      #   vLLM half:   core || vllm
+      #   SGLang half: core || sglang
+      # so a framework-only mode sets core=false and only its own flag.
+      core: ${{ steps.select.outputs.run_core }}
+      vllm: ${{ steps.select.outputs.run_vllm }}
+      sglang: ${{ steps.select.outputs.run_sglang }}
+      # What the CHANGED FILES require, whatever ran. For xpu-status-check.
+      needs_vllm: ${{ steps.select.outputs.needs_vllm }}
+      needs_sglang: ${{ steps.select.outputs.needs_sglang }}
       docker_image_gpu: ${{ steps.shared-images.outputs.docker_image_gpu }}
       # Immutable form of docker_image_gpu (repo:YYYYMMDD-sha) plus its digest,
       # recorded for provenance. Empty if :latest could not be resolved.
@@ -358,16 +458,33 @@ jobs:
           ref: ${{ needs.guard.outputs.checkout_ref }}
           fetch-depth: 0
       - name: Check for changes
-        # Skipped whenever the caller forces everything on, so the diff action
-        # never runs on a push to main or a cron tick where there is no PR base
-        # to diff against.
-        if: ${{ !inputs.force_all_tests }}
+        # Only the two modes that read the path table diff the PR. `all`, `vllm`
+        # and `sglang` run a fixed set, so the diff action never runs on a push
+        # to main or a cron tick where there is no PR base to diff against.
+        if: needs.guard.outputs.test_mode == 'paths' || needs.guard.outputs.test_mode == 'none'
         id: changes
         uses: ./.github/actions/changed-files
         with:
           gh_token: ${{ github.token }}
+      - name: Select tests
+        id: select
+        shell: bash
+        env:
+          TEST_MODE: ${{ needs.guard.outputs.test_mode }}
+          DIFFED: ${{ steps.changes.outcome == 'success' }}
+          CORE: ${{ steps.changes.outputs.core }}
+          VLLM: ${{ steps.changes.outputs.vllm }}
+          SGLANG: ${{ steps.changes.outputs.sglang }}
+          FILES_DIR: ${{ steps.changes.outputs.output_dir }}
+          # Base for the container/context.yaml block diff: the push path's
+          # merge-base from the action, else the PR's base commit.
+          MERGE_BASE: ${{ steps.changes.outputs.merge_base_sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: python3 .github/scripts/xpu_heterog_select.py
       - name: Set shared images
         id: shared-images
+        # Only the vLLM half tests against the pinned NVIDIA image.
+        if: steps.select.outputs.run_core == 'true' || steps.select.outputs.run_vllm == 'true'
         shell: bash
         env:
           # Via env rather than inline ${{ }} so the value reaches bash as data,
@@ -921,7 +1038,13 @@ jobs:
 
   resolve-images:
     needs: [guard, changed-files, build-nvidia]
-    if: always() && needs.changed-files.result == 'success'
+    # Gated like the vLLM half it serves: with that half off (mode none, or an
+    # SGLang-only selection) "Set shared images" was skipped and there is no
+    # pinned image to resolve.
+    if: >-
+      always() && needs.changed-files.result == 'success' &&
+      (needs.changed-files.outputs.core == 'true' ||
+      needs.changed-files.outputs.vllm == 'true')
     runs-on: ${{ inputs.runner }}
     outputs:
       docker_image_gpu: ${{ steps.resolve.outputs.docker_image_gpu }}

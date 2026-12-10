@@ -139,6 +139,10 @@ ignore:
   # Fork-only Teams failure notifier. Excluded from `ci`; listed here so the
   # coverage check passes.
   - '.github/workflows/notify-teams-on-failure.yaml'
+  # Fork-only label watcher: re-runs PR-XPU-Heterogeneous when a test label
+  # changes and tests nothing itself. Excluded from `ci`; listed here so the
+  # coverage check passes.
+  - '.github/workflows/pr-xpu-heterogeneous-label.yaml'
   - 'dev/*'
   - '.github/scripts/**'
   - '.github/ISSUE_TEMPLATE/**'
@@ -198,6 +202,9 @@ ci: &ci
   # Fork-only Teams failure notifier: posts an alert card and builds or tests
   # nothing, so a change to it alone must not start the pipeline.
   - '!.github/workflows/notify-teams-on-failure.yaml'
+  # Fork-only label watcher: calls the Actions API to re-run a PR run, so a
+  # change to it alone must not start the pipeline.
+  - '!.github/workflows/pr-xpu-heterogeneous-label.yaml'
 
 core:
   - *ci
