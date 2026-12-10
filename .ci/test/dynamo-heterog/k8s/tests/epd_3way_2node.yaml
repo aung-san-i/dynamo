@@ -755,6 +755,122 @@ spec:
               echo "  REQUEST_RATE: ${REQUEST_RATE}"
               echo ""
 
+              # Real text and images instead of random-mm. random-mm builds each prompt
+              # from ~6300 consecutive token ids, and about 1 prompt in 25 crosses the
+              # single-byte tokens, so it decodes to a NUL; since upstream #18159 Dynamo's
+              # frontend rejects those with 400 "Rendered chat prompt contains a NUL byte"
+              # (lib/frontend/preprocessor/src/lib.rs). Same approach as
+              # intel-sandbox/scalable-deploy-intel PR #200: text is ShareGPT4V's GPT-4V
+              # captions cut to ISL tokens, images are COCO val2017.
+              #
+              # Dataset cache: /models is the node's /software/data/pytorch hostPath, so the
+              # datasets under /models/datasets survive the pod. The first run downloads
+              # them (about 0.95 GB: COCO val2017.zip 815,585,330 bytes, captions
+              # 133,866,626 bytes); every later run reuses them. A file lock serializes two
+              # first runs on the node. Each file is checked (caption sha256, zip size and
+              # CRCs, 5000 images) and moved into place only once complete, so a killed
+              # download never leaves a half-written cache behind.
+              # Node precondition: this pod runs as uid 1000 and /software/data/pytorch is
+              # root-owned 0755, so the cache dir is created once by root on the node
+              # (/software/data/pytorch/datasets, owner 1000:0, mode 2775; done 2026-12-09).
+              # If it is missing or not writable the leg fails here, on purpose.
+              DATASET_DIR=/models/datasets
+              BENCH_DATA=/tmp/bench_data.jsonl
+              DATASET_DIR="$DATASET_DIR" BENCH_DATA="$BENCH_DATA" MODEL_PATH="$MODEL_PATH" python3 - <<'PY' || { echo "ERROR: bench data preparation failed"; exit 1; }
+              import fcntl, hashlib, json, os, random, shutil, time, urllib.request, zipfile
+              from transformers import AutoTokenizer
+
+              env = os.environ
+              root = env["DATASET_DIR"]
+              # Pinned to a dataset revision; the sha256 is the file's LFS oid there.
+              CAPS_URL = ("https://huggingface.co/datasets/Lin-Chen/ShareGPT4V/resolve/"
+                          "55d02b0bc53a2754095a14110dda6daedd95671d/sharegpt4v_instruct_gpt4-vision_cap100k.json")
+              CAPS_SHA256 = "31061a20d2b8bc73fa0b5da9fe11b0e6125bece9db54a489b7b6e4723d0b7a1c"
+              # images.cocodataset.org fails the TLS name check, so http; size + CRCs verify it.
+              COCO_URL = "http://images.cocodataset.org/zips/val2017.zip"
+              COCO_SIZE, COCO_IMAGES = 815585330, 5000
+              caps_path = os.path.join(root, "sharegpt4v", "sharegpt4v_instruct_gpt4-vision_cap100k.json")
+              img_dir = os.path.join(root, "coco2017", "val2017")
+              done_mark = os.path.join(img_dir, ".complete")
+
+
+              def fetch(url, tmp):
+                  t0 = time.time()
+                  print(f"dataset cache: MISS, downloading {url}", flush=True)
+                  with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+                      shutil.copyfileobj(r, f, 1 << 20)
+                  print(f"dataset cache: {os.path.getsize(tmp)} bytes in {time.time() - t0:.0f}s", flush=True)
+
+
+              def sha256(path):
+                  h = hashlib.sha256()
+                  with open(path, "rb") as f:
+                      for chunk in iter(lambda: f.read(1 << 20), b""):
+                          h.update(chunk)
+                  return h.hexdigest()
+
+
+              if not (os.path.isdir(root) and os.access(root, os.W_OK)):
+                  raise SystemExit(f"{root} is missing or not writable by uid {os.getuid()}: create "
+                                   "/software/data/pytorch/datasets on the node as root, owner 1000:0, mode 2775")
+              with open(os.path.join(root, ".lock"), "w") as lock:
+                  fcntl.flock(lock, fcntl.LOCK_EX)
+                  if os.path.isfile(caps_path):
+                      print(f"dataset cache: HIT {caps_path}", flush=True)
+                  else:
+                      os.makedirs(os.path.dirname(caps_path), exist_ok=True)
+                      tmp = caps_path + ".part"
+                      fetch(CAPS_URL, tmp)
+                      got = sha256(tmp)
+                      if got != CAPS_SHA256:
+                          raise SystemExit(f"captions sha256 {got} != {CAPS_SHA256}")
+                      os.replace(tmp, caps_path)
+                  if os.path.isfile(done_mark):
+                      print(f"dataset cache: HIT {img_dir}", flush=True)
+                  else:
+                      if os.path.exists(img_dir):
+                          raise SystemExit(f"{img_dir} exists without {done_mark}; not created by this job, check it by hand")
+                      parent = os.path.dirname(img_dir)
+                      os.makedirs(parent, exist_ok=True)
+                      zip_tmp = os.path.join(parent, "val2017.zip.part")
+                      stage = os.path.join(parent, "val2017.extract")
+                      fetch(COCO_URL, zip_tmp)
+                      if os.path.getsize(zip_tmp) != COCO_SIZE:
+                          raise SystemExit(f"val2017.zip is {os.path.getsize(zip_tmp)} bytes, expected {COCO_SIZE}")
+                      shutil.rmtree(stage, ignore_errors=True)  # this job's own staging dir, left by a killed run
+                      with zipfile.ZipFile(zip_tmp) as z:
+                          bad = z.testzip()
+                          if bad:
+                              raise SystemExit(f"val2017.zip: bad CRC in {bad}")
+                          z.extractall(stage)
+                      n = len([x for x in os.listdir(os.path.join(stage, "val2017")) if x.endswith(".jpg")])
+                      if n != COCO_IMAGES:
+                          raise SystemExit(f"val2017.zip held {n} images, expected {COCO_IMAGES}")
+                      with open(os.path.join(stage, "val2017", ".complete"), "w") as f:
+                          f.write(COCO_URL + "\n")
+                      os.replace(os.path.join(stage, "val2017"), img_dir)
+                      os.rmdir(stage)
+                      os.remove(zip_tmp)
+
+              isl, n_img, n = int(env["ISL"]), int(env["NUM_MEDIA_PER_REQ"]), int(env["NUM_PROMPTS"])
+              tok = AutoTokenizer.from_pretrained(env["MODEL_PATH"])
+              with open(caps_path) as f:
+                  caps = [t["value"] for e in json.load(f) for t in e["conversations"] if t["from"] == "gpt"]
+              imgs = sorted(x for x in os.listdir(img_dir) if x.endswith(".jpg"))
+              rng = random.Random(0)
+              with open(env["BENCH_DATA"], "w") as f:
+                  for i in range(n):
+                      ids = []
+                      while len(ids) < isl:
+                          ids += tok(rng.choice(caps) + "\n\n", add_special_tokens=False).input_ids
+                      text = tok.decode(ids[:isl])
+                      if "\x00" in text:
+                          raise SystemExit(f"prompt {i} contains a NUL byte")
+                      files = [os.path.join(img_dir, x) for x in rng.sample(imgs, n_img)]
+                      f.write(json.dumps({"prompt": text, "image_files": files}) + "\n")
+              print(f"bench data: {n} prompts, {isl} text tokens and {n_img} images each -> {env['BENCH_DATA']}")
+              PY
+
               # The exact command line and the benchmark's output each become their
               # own file in the run artifact (bench/bench_serve-command.txt,
               # bench/bench_serve.log), cut out of this pod's log at the marker
@@ -767,14 +883,12 @@ spec:
                 --base-url "http://$FRONTEND_HOST:$FRONTEND_PORT" \
                 --endpoint /v1/chat/completions \
                 --model "$MODEL_PATH" \
-                --dataset-name random-mm \
+                --dataset-name custom_image \
+                --dataset-path "$BENCH_DATA" \
+                --custom-output-len "$OSL" \
+                --custom-ensure-client-side-data \
                 --tokenizer "$MODEL_PATH" \
                 --num-prompts "$NUM_PROMPTS" \
-                --random-input-len "$ISL" \
-                --random-output-len "$OSL" \
-                --random-mm-base-items-per-request "$NUM_MEDIA_PER_REQ" \
-                --random-mm-bucket-config "{(480, 854, 1): 1.0}" \
-                --random-mm-num-mm-items-range-ratio 0.0 \
                 --max-concurrency "$CONC" \
                 --request-rate "$REQUEST_RATE" \
                 --ready-check-timeout-sec 120 \

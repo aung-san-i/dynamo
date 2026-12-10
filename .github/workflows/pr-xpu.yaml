@@ -241,12 +241,26 @@ jobs:
       log_dir_name: "dynamo-heterog-logs-pn-dx"
 
   # ============================================================================
+  # XPU CI – SGLANG
+  # ============================================================================
+
+  xpu-ci-sglang:
+    needs: [changed-files]
+    if: >-
+      needs.changed-files.outputs.core == 'true' ||
+      needs.changed-files.outputs.sglang == 'true'
+    uses: $/.github/workflows/xpu-ci.yaml
+    with:
+      framework: sglang
+      pytest_markers: 'sglang and pre_merge and not multimodal'
+
+  # ============================================================================
   # STATUS CHECK
   # ============================================================================
 
   xpu-status-check:
     runs-on: ubuntu-latest
-    needs: [guard, changed-files, build-xpu, heterog-test-px-dn, heterog-test-pn-dx]
+    needs: [guard, changed-files, build-xpu, heterog-test-px-dn, heterog-test-pn-dx, xpu-ci-sglang]
     if: always() && needs.guard.outputs.has_xpu_label == 'true'
     steps:
       - name: Check all XPU jobs
