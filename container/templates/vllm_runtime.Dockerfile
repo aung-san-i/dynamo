@@ -320,7 +320,7 @@ RUN --mount=type=bind,source=./container/deps/vllm/protected_packages.txt,target
 # This must be done after vLLM-Omni installation to ensure no dependencies re-install triton
 # Reinstalling triton-xpu ensures the triton namespace is properly configured
 RUN uv pip uninstall triton && \
-    uv pip install --force-reinstall --no-deps triton-xpu
+    uv pip install --force-reinstall --no-deps "triton-xpu==3.9.0"
 
 # Resolve the same include directories Triton's XPU driver will use for its
 # first-request JIT, and fail the image build if the SYCL development headers
