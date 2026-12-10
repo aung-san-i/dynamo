@@ -143,7 +143,7 @@ jobs:
   #   no test label                       none       nothing
   #   `xpu-test:vllm`                     vllm       the vLLM jobs only
   #   `xpu-test:sglang`                   sglang     the SGLang jobs only
-  #   both labels                         all        vLLM and SGLang
+  #   `xpu-test:all`, or both labels      all        vLLM and SGLang
   #   /run_xpu_heterog [all]              all        vLLM and SGLang, once
   #   /run_xpu_heterog vllm | sglang      vllm|sglang that framework, once
   #   sync/upstream-* PR (force_all)      all        everything
@@ -205,10 +205,11 @@ jobs:
           # Test mode from a PR's labels. NOT best-effort, unlike the NVIDIA
           # label below: this decides whether the PR is tested at all, so an API
           # failure fails the run instead of guessing.
+          #   xpu-test:all                    -> all
           #   xpu-test:vllm + xpu-test:sglang -> all
           #   xpu-test:vllm                   -> vllm
           #   xpu-test:sglang                 -> sglang
-          #   neither                         -> none
+          #   none of them                    -> none
           mode_from_labels() {
             local pr_number="$1" pr_json
             if ! pr_json=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}"); then
@@ -216,9 +217,10 @@ jobs:
               return 1
             fi
             jq -r '[.labels[].name] as $l
+                   | ($l | any(.[]; . == "xpu-test:all")) as $a
                    | ($l | any(.[]; . == "xpu-test:vllm")) as $v
                    | ($l | any(.[]; . == "xpu-test:sglang")) as $s
-                   | if $v and $s then "all"
+                   | if $a or ($v and $s) then "all"
                      elif $v then "vllm"
                      elif $s then "sglang"
                      else "none" end' <<< "${pr_json}"
@@ -226,7 +228,7 @@ jobs:
 
           report_mode() {
             case "$1" in
-              none)   echo "⏭️ No test label (\`xpu-test:vllm\` / \`xpu-test:sglang\`) – no XPU tests run. xpu-status-check fails if the changed files need them." ;;
+              none)   echo "⏭️ No test label (\`xpu-test:vllm\` / \`xpu-test:sglang\` / \`xpu-test:all\`) – no XPU tests run. xpu-status-check fails if the changed files need them." ;;
               all)    echo "🏷️ Running vLLM and SGLang" ;;
               vllm)   echo "🏷️ vLLM tests only (SGLang jobs skipped)" ;;
               sglang) echo "🏷️ SGLang tests only (vLLM jobs skipped)" ;;

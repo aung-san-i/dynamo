@@ -61,14 +61,14 @@ on:
   #   no label           nothing runs
   #   `xpu-test:vllm`    the vLLM jobs only
   #   `xpu-test:sglang`  the SGLang jobs only
-  #   both labels        vLLM and SGLang
+  #   `xpu-test:all`     vLLM and SGLang (same as both labels above)
   # xpu-status-check fails when the changed files need a framework that no
   # label asked for (a core change needs both).
   #
   # labeled / unlabeled are deliberately NOT listed here. Every label change,
   # `documentation` included, would start a run whose xpu-status-check replaces
   # the verdict already on the head commit. pr-xpu-heterogeneous-label.yaml
-  # handles them instead: for `xpu-test:vllm` / `xpu-test:sglang` only, it re-runs this
+  # handles them instead: for the three xpu-test:* labels only, it re-runs this
   # workflow's latest run for the PR head, which re-reads the labels from the
   # API.
   pull_request:
@@ -254,8 +254,11 @@ jobs:
             success)
               if [[ -n "${MISSING_TESTS}" ]]; then
                 add=""
-                [[ ",${MISSING_TESTS}," == *",vLLM,"* ]] && add="xpu-test:vllm"
-                [[ ",${MISSING_TESTS}," == *",SGLang,"* ]] && add="${add:+${add}' and '}xpu-test:sglang"
+                case "${MISSING_TESTS}" in
+                  vLLM)   add="xpu-test:vllm" ;;
+                  SGLang) add="xpu-test:sglang" ;;
+                  *)      add="xpu-test:all" ;;
+                esac
                 echo "::error::The changed files need the ${MISSING_TESTS/,/ and } XPU heterogeneous tests, but this PR's labels did not run them. Add the label '${add}'."
                 exit 1
               fi

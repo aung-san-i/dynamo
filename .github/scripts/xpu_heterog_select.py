@@ -17,8 +17,10 @@ Two separate questions, answered separately:
                      /run_xpu_heterog vllm
              sglang  label `xpu-test:sglang`,       -> SGLang only
                      /run_xpu_heterog sglang
-             all     both labels, post-merge,       -> vLLM and SGLang
-                     nightly, sync PR, bare slash
+             all     label `xpu-test:all` or        -> vLLM and SGLang
+                     both labels above, post-merge,
+                     nightly, sync PR, /run_xpu_heterog
+                     [all]
   missing_tests
            The frameworks the changed files need but this run did not test
            ("vLLM", "SGLang", "vLLM,SGLang" or empty). xpu-status-check fails

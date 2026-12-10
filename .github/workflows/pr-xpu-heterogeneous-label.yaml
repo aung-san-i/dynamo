@@ -11,7 +11,7 @@ name: PR-XPU-Heterogeneous-Label
 #   no label           nothing
 #   `xpu-test:vllm`    the vLLM jobs only
 #   `xpu-test:sglang`  the SGLang jobs only
-#   both labels        vLLM and SGLang
+#   `xpu-test:all`     vLLM and SGLang (same as both labels above)
 #
 # Adding or removing one of them has to re-decide the PR's verdict. That is
 # done here, not with `labeled` / `unlabeled` on pr-xpu-heterogeneous.yaml:
@@ -19,7 +19,7 @@ name: PR-XPU-Heterogeneous-Label
 # would replace the verdict already on the head commit, even for a
 # `documentation` label.
 #
-# What this does, for `xpu-test:vllm` and `xpu-test:sglang` only:
+# What this does, for the three xpu-test:* labels only:
 #   1. Find the newest PR-XPU-Heterogeneous run for the PR's head commit
 #      (event pull_request, or push for a fork PR's pull-request/N copy).
 #   2. Queued, not started: nothing to do. Its guard job reads the labels
@@ -54,7 +54,10 @@ concurrency:
 jobs:
   rerun:
     name: Re-run XPU heterog for the new labels
-    if: github.event.label.name == 'xpu-test:vllm' || github.event.label.name == 'xpu-test:sglang'
+    if: >-
+      github.event.label.name == 'xpu-test:vllm' ||
+      github.event.label.name == 'xpu-test:sglang' ||
+      github.event.label.name == 'xpu-test:all'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
