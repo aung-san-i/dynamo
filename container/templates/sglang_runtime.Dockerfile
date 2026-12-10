@@ -74,6 +74,15 @@ RUN git clone "${LMCACHE_REPO}" /tmp/LMCache && \
     pip install --no-cache-dir -c "$C" --no-deps caio aiofile==3.9.0 llvmlite prometheus_fastapi_instrumentator==8.0.2 && \
     if ! pip show -q opentelemetry-sdk 2>/dev/null; then pip install --no-cache-dir -c "$C" -r /xpu-kv/lmcache-otel.txt; fi && \
     pip install --no-cache-dir -c "$C" --no-deps -r /xpu-kv/lmcache-common.txt && \
+    # common.txt pins grpcio-observability to its own grpcio (1.78.0); next to
+    # another grpcio (the v1.0.0-xpu base has 1.86.0) `lmcache server` segfaults
+    # on its first RPC. Align it to the base's grpcio. From
+    # intel-sandbox/scalable-deploy-intel PR #200 (steps/lmcache.sh).
+    grpc_ver="$(python3 -c 'import importlib.metadata as m; print(m.version("grpcio"))')" && \
+    obs_ver="$(python3 -c 'import importlib.metadata as m; print(m.version("grpcio-observability"))' 2>/dev/null || true)" && \
+    if [ -n "$obs_ver" ] && [ "$obs_ver" != "$grpc_ver" ]; then \
+        pip install --no-cache-dir -c "$C" --no-deps "grpcio-observability==$grpc_ver"; \
+    fi && \
     pip install --no-cache-dir -c "$C" --no-deps "grpcio-tools==1.78.0" && \
     BUILD_WITH_SYCL=1 pip wheel --no-cache-dir -c "$C" . --no-build-isolation --no-deps -w /xpu-kv && \
     ls -la /xpu-kv
@@ -684,11 +693,29 @@ RUN pip list --format=freeze 2>/dev/null \
         pip install --no-cache-dir -c "$C" -r /tmp/xpu-kv/lmcache-otel.txt; \
     fi && \
     pip install --no-cache-dir -c "$C" --no-deps -r /tmp/xpu-kv/lmcache-common.txt && \
+    # common.txt pins grpcio-observability to its own grpcio (1.78.0); next to
+    # another grpcio (the v1.0.0-xpu base has 1.86.0) `lmcache server` segfaults
+    # on its first RPC. Align it to the base's grpcio. From
+    # intel-sandbox/scalable-deploy-intel PR #200 (steps/lmcache.sh).
+    grpc_ver="$(python3 -c 'import importlib.metadata as m; print(m.version("grpcio"))')" && \
+    obs_ver="$(python3 -c 'import importlib.metadata as m; print(m.version("grpcio-observability"))' 2>/dev/null || true)" && \
+    if [ -n "$obs_ver" ] && [ "$obs_ver" != "$grpc_ver" ]; then \
+        pip install --no-cache-dir -c "$C" --no-deps "grpcio-observability==$grpc_ver"; \
+    fi && \
     pip install --no-cache-dir -c "$C" --no-deps "grpcio-tools==1.78.0" && \
     pip install --no-cache-dir --no-deps /tmp/xpu-kv/*.whl && \
     command -v lmcache && command -v mooncake_master && \
     python3 -c "import lmcache, opentelemetry.sdk.metrics" && \
-    python3 -c "import torch, mooncake.engine; from mooncake.store import MooncakeDistributedStore" && \
+    # Our Mooncake wheel bundles libasio / libtent_* ($ORIGIN). The base image's own
+    # Mooncake build left other copies in /usr/local/lib, and a pod whose
+    # LD_LIBRARY_PATH puts /usr/local/lib first then loads those: mooncake.engine
+    # fails on an undefined asio symbol. Drop them, and check the import with
+    # /usr/local/lib first. From scalable-deploy-intel PR #200 (steps/mooncake.sh).
+    rm -fv /usr/local/lib/libasio.so /usr/local/lib/libtent_metrics.so \
+        /usr/local/lib/libtent_shared.so /usr/local/lib/libtent_diagnostics.a && \
+    LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+        python3 -c "import torch, mooncake.engine; from mooncake.store import MooncakeDistributedStore" && \
+    python3 -c "import grpc, importlib.metadata as m; assert m.version('grpcio-observability') == m.version('grpcio'), (m.version('grpcio-observability'), m.version('grpcio'))" && \
     SITE="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" && \
     TORCH_LIB="$(python3 -c 'import os, torch; print(os.path.join(os.path.dirname(torch.__file__), "lib"))')" && \
     { find "$SITE/mooncake" "$SITE/lmcache" -type f \( -name '*.so' -o -name '*.so.*' \) -exec env LD_LIBRARY_PATH="$TORCH_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd {} + 2>/dev/null || true; } > /tmp/xpu-kv-ldd.txt && \
