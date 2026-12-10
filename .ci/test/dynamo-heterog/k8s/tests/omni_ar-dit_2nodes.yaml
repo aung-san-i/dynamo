@@ -930,6 +930,13 @@ spec:
               fi
               save_artifacts
 
+              # Request count. A PR run (pre-merge) passes CI_NUM_PROMPTS through
+              # the template's num_prompts input; empty (nightly, post-merge)
+              # keeps NUM_REQUESTS below. Each request is one full 1024x1024,
+              # 50-step image (~150 s on run 45253131758), so this is the
+              # test's main cost. envsubst leaves the `:-` form alone.
+              NUM_REQUESTS="${CI_NUM_PROMPTS:-$NUM_REQUESTS}"
+
               echo "========================================="
               echo "Running AR/DiT Latency Benchmark"
               echo "========================================="
@@ -999,6 +1006,8 @@ spec:
               value: "1024x1024"
             - name: NUM_REQUESTS
               value: "5"
+            - name: CI_NUM_PROMPTS
+              value: "$CI_NUM_PROMPTS"
             - name: HF_HOME
               value: /models/huggingface
             - name: TRANSFORMERS_CACHE

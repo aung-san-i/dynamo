@@ -72,8 +72,9 @@ on:
           Request count for the bench Job, rendered as CI_NUM_PROMPTS. Empty
           keeps the test manifest's own NUM_PROMPTS. xpu-heterogeneous-run.yml
           passes a smaller count on pre-merge runs for the long multimodal
-          tests (e-pd-2nodes, epd-3way-2node); only manifests that read
-          CI_NUM_PROMPTS use it.
+          tests (e-pd-2nodes, epd-3way-2node: bench requests;
+          omni-ar-dit-2nodes: timed image requests); only manifests that
+          read CI_NUM_PROMPTS use it.
         required: false
         type: string
         default: ''
