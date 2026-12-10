@@ -7,9 +7,10 @@ name: XPU-Heterogeneous-Run
 # REUSABLE XPU heterogeneous P/D pipeline.
 # ============================================================================
 # guard -> changed-files -> build-xpu / build-nvidia -> resolve-images ->
-# heterog-test (vLLM matrix, 7 legs, max-parallel 1) -> sglang-smoke (matrix:
-# xpu, nvidia) -> sglang-heterog-test (SGLang matrix, 7 legs, max-parallel 1)
-# -> cleanup-images -> xpu-status-check (in the caller).
+# heterog-test (vLLM matrix, 6 legs while omni-ar-dit-2nodes is skipped,
+# max-parallel 1) -> sglang-smoke (matrix: xpu, nvidia) -> sglang-heterog-test
+# (SGLang matrix, 7 legs, max-parallel 1) -> cleanup-images -> xpu-status-check
+# (in the caller).
 #
 # The SGLang half has its own images, built by build-xpu-sglang and
 # build-nvidia-sglang in parallel with the vLLM builds, and is gated on
@@ -1549,13 +1550,21 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-vf-kueue
             pipeline_model: false
             expect_benchmark_result: true
-          - test_name: omni-ar-dit-2nodes
-            title: "Omni: NVIDIA AR + XPU DiT (GLM-Image)"
-            test_yaml: omni_ar-dit_2nodes.yaml
-            xpu_resource_template: onexpu-rdma-kueue
-            nvidia_resource_template: onenvidia-rdma-vf-kueue
-            pipeline_model: false
-            expect_benchmark_result: false
+          # Skipped while the XPU image has no vLLM-Omni (PR #158, 2026-12-09):
+          # omni-ar-dit-2nodes. Its XPU DiT worker imports vllm_omni, and
+          # container/context.yaml sets vllm.xpu.vllm_omni_ref: "" because the
+          # vLLM v0.35.0 XPU image is Python 3.14 while every vLLM-Omni release
+          # and main (checked 2026-12-09, v0.34.0 / c58e0813) still declare
+          # Requires-Python <3.14. Without it the DiT pod crash-loops on
+          # `ModuleNotFoundError: No module named 'vllm_omni'` (run 48371755091).
+          # Re-add this leg in the same change that sets vllm_omni_ref again:
+          #   - test_name: omni-ar-dit-2nodes
+          #     title: "Omni: NVIDIA AR + XPU DiT (GLM-Image)"
+          #     test_yaml: omni_ar-dit_2nodes.yaml
+          #     xpu_resource_template: onexpu-rdma-kueue
+          #     nvidia_resource_template: onenvidia-rdma-vf-kueue
+          #     pipeline_model: false
+          #     expect_benchmark_result: false
     uses: ./.github/workflows/epd-test-template.yml
     secrets: inherit
     with:
