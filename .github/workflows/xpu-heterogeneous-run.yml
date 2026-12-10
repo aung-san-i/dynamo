@@ -1183,6 +1183,11 @@ jobs:
   # still exercises a full, queued load. Nightly and post-merge keep 160 for
   # the performance numbers.
   #
+  # omni-ar-dit-2nodes reads the same input as its NUM_REQUESTS: sequential
+  # 1024x1024, 50-step images of ~150 s each (run 45253131758: smoke test +
+  # 5 timed = 15 of its 18 min). PR runs time 1 request after the smoke test;
+  # nightly and post-merge keep 5.
+  #
   # The count also picks the prompts: vllm bench's random-mm dataset draws
   # input_lens, output_lens and offsets with size=num_prompts from one seeded
   # generator (vllm/benchmarks/datasets.py), so 16 requests are NOT the first
@@ -1283,7 +1288,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-vf-kueue
             pipeline_model: false
             expect_benchmark_result: false
-            pr_num_prompts: ''
+            pr_num_prompts: '1'
     uses: ./.github/workflows/epd-test-template.yml
     secrets: inherit
     with:
