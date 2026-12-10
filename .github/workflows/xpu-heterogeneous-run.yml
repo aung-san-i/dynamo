@@ -1179,9 +1179,16 @@ jobs:
   # manifest's own NUM_PROMPTS, 160 for the two multimodal tests). The two
   # multimodal tests send 20 images + 6300 tokens per request; at 160 requests
   # e-pd-2nodes benchmarked for 1400 s and epd-3way-2node for 317 s (run
-  # 45253131758). 24 = 3 rounds at concurrency 8, same request shape, so a PR
+  # 45253131758). 16 = 2 rounds at concurrency 8, same request shape, so a PR
   # still exercises a full, queued load. Nightly and post-merge keep 160 for
   # the performance numbers.
+  #
+  # The count also picks the prompts: vllm bench's random-mm dataset draws
+  # input_lens, output_lens and offsets with size=num_prompts from one seeded
+  # generator (vllm/benchmarks/datasets.py), so 16 requests are NOT the first
+  # 16 of the 160. With 24 (run 48653180834) the frontend rejected request 14
+  # of e-pd-2nodes with 400 "invalid request parameters". If a count fails
+  # that way, the cause is that prompt's content, and it repeats every run.
   #
   # Per-test notes, kept from xpu-heterogeneous-run.yml:
   #   e-pd-2nodes         manifest default Qwen/Qwen3-VL-32B-Instruct-FP8, a
@@ -1244,7 +1251,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-kueue
             pipeline_model: false
             expect_benchmark_result: true
-            pr_num_prompts: '24'
+            pr_num_prompts: '16'
           - test_name: px-dn-hnd-tp2
             title: "Heterog: XPU Prefill TP2 + NVIDIA Decode (HND)"
             test_yaml: px-dn-hnd-tp2.yaml
@@ -1268,7 +1275,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-vf-kueue
             pipeline_model: false
             expect_benchmark_result: true
-            pr_num_prompts: '24'
+            pr_num_prompts: '16'
           - test_name: omni-ar-dit-2nodes
             title: "Omni: NVIDIA AR + XPU DiT (GLM-Image)"
             test_yaml: omni_ar-dit_2nodes.yaml
