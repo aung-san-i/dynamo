@@ -536,6 +536,12 @@ spec:
               # `$MODEL_PATH` is not in that list, so it survives to the shell.
               MODEL_PATH="${MODEL:-Qwen/Qwen3-VL-8B-Instruct}"
 
+              # Request count. A PR run (pre-merge) passes CI_NUM_PROMPTS through
+              # the template's num_prompts input, so it sends fewer requests of the
+              # same shape; empty (nightly, post-merge) keeps NUM_PROMPTS below.
+              # Same render-time rule as MODEL: envsubst leaves the `:-` form alone.
+              NUM_PROMPTS="${CI_NUM_PROMPTS:-$NUM_PROMPTS}"
+
               # Anything this Job wants in the run artifact goes in $ARTIFACT_DIR.
               # save_artifacts prints each file into this pod's log between
               # "@@ci-artifact-begin <name>" and "@@ci-artifact-end <name>" lines;
@@ -811,6 +817,8 @@ spec:
               value: "8"
             - name: NUM_PROMPTS
               value: "160"
+            - name: CI_NUM_PROMPTS
+              value: "$CI_NUM_PROMPTS"
             - name: NUM_MEDIA_PER_REQ
               value: "20"
             - name: REQUEST_RATE
