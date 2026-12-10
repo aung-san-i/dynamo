@@ -167,8 +167,9 @@ spec:
               # engine_driven transfer mode the server is started with.
               printf 'mp_host: 127.0.0.1\nmp_port: 5555\nextra_config:\n  lmcache.mp.mp_transfer_mode: engine_driven\n' > /tmp/lmcache_mp.yaml
               # --engine-route exposes the scheduler's flush_cache on the system
-              # port (/engine/flush_cache) for the post-run check. --disable-cuda-graph
-              # matches vllm's --enforce-eager here.
+              # port (/engine/flush_cache) for the post-run check. The two
+              # --disable-*-cuda-graph flags (1.0's split of --disable-cuda-graph)
+              # match vllm's --enforce-eager here.
               python -m dynamo.sglang \
                 --model-path ${MODEL:-Qwen/Qwen3-0.6B} \
                 --tp-size ${TENSOR_PARALLEL:-1} \
@@ -177,7 +178,7 @@ spec:
                 --dtype bfloat16 \
                 --page-size 64 \
                 --mem-fraction-static 0.7 \
-                --disable-cuda-graph \
+                --disable-decode-cuda-graph --disable-prefill-cuda-graph \
                 --enable-lmcache \
                 --lmcache-config-file /tmp/lmcache_mp.yaml \
                 --engine-route flush_cache:tm

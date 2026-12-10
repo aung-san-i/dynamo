@@ -179,13 +179,21 @@ sglang:
         baseline_sbom: sglang-base-enterprise-nightly@05cefb68
   xpu:
     base_image: lmsysorg/sglang
-    base_image_tag: v0.5.23-xpu
+    # v1.0.0-xpu: index sha256:73f90b4562492532081176993f9870f905ea86ee4bd9d4d415723a329acc18f9,
+    # linux/amd64 sha256:5cc5a1f71c439b73a93163b5bd42edcf404f8046b412c92ec046af614f733908
+    # (single arch). Same SGLang release as sglang.cuda13.0 (v1.0.0-cu130-runtime),
+    # which the XPU + NVIDIA heterog tests need.
+    base_image_tag: v1.0.0-xpu
     runtime_image: lmsysorg/sglang
-    runtime_image_tag: v0.5.23-xpu
-    baseline_sbom: sglang@f5627c5e
+    runtime_image_tag: v1.0.0-xpu
+    baseline_sbom: sglang@73f90b45
     # NIXL for the SGLang XPU source build. CUDA uses upstream's NIXL.
+    # v1.5.2 on purpose: the NVIDIA worker's lmsysorg/sglang:v1.0.0-cu130-runtime
+    # ships nixl 1.5.2, and this build replaces the v1.0.0-xpu image's nixl 1.6.0
+    # with it, so both sides of the NIXL handshake run the same version.
+    # UCX v1.23.0 = the release of the earlier rc, same as vllm.xpu.
     nixl_ref: v1.5.2
-    nixl_ucx_ref: v1.23.0-rc1
+    nixl_ucx_ref: v1.23.0
     # KV-cache stacks built from source into the XPU runtime (no XPU wheels on
     # PyPI), for the lmcache-agg, mooncake-store-agg and px-dx-mooncake XPU
     # heterog tests. Same refs as intel-sandbox/scalable-deploy-intel's

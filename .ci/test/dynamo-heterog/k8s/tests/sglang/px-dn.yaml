@@ -1,6 +1,6 @@
 # sglang px-dn: XPU Prefill + NVIDIA Decode (text-only), KV over NIXL.
 # sglang counterpart of vllm/px-dn.yaml: same services, nodes, claims and bench
-# shape; workers run dynamo.sglang and the bench runs sglang.bench_serving.
+# shape; workers run dynamo.sglang and the bench runs sglang.benchmark.serving.
 # No KV-layout knob here: sglang's NIXL path moves per-layer K/V buffers, so the
 # vLLM HND/NHD pairing rule does not apply.
 ---
@@ -497,7 +497,7 @@ spec:
               echo "  REQUEST_RATE: ${REQUEST_RATE}"
               echo ""
 
-              python3 -m sglang.bench_serving \
+              python3 -m sglang.benchmark.serving \
                 --backend sglang-oai \
                 --base-url "http://$FRONTEND_HOST:$FRONTEND_PORT" \
                 --model "$MODEL_PATH" \

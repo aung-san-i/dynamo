@@ -628,7 +628,7 @@ spec:
               # range ratio 1 fixes ISL/OSL like vllm's random dataset.
               BENCH_OUT=/tmp/bench_result.jsonl
               rm -f "$BENCH_OUT"
-              python3 -m sglang.bench_serving \
+              python3 -m sglang.benchmark.serving \
                 --backend sglang-oai \
                 --base-url "http://$FRONTEND_HOST:$FRONTEND_PORT" \
                 --model "$MODEL_PATH" \
@@ -641,7 +641,7 @@ spec:
                 --max-concurrency "$CONC" \
                 --request-rate "$REQUEST_RATE" \
                 --output-file "$BENCH_OUT" \
-                --disable-tqdm || { echo "ERROR: sglang.bench_serving exited non-zero"; exit 1; }
+                --disable-tqdm || { echo "ERROR: sglang.benchmark.serving exited non-zero"; exit 1; }
 
               # bench_serving prints no failed-request count, so check it here:
               # every prompt must have completed.

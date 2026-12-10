@@ -1,6 +1,6 @@
 # sglang pn-dx: NVIDIA Prefill + XPU Decode (text-only), KV over NIXL.
 # sglang counterpart of vllm/pn-dx.yaml: same services, nodes, claims and bench
-# shape; workers run dynamo.sglang and the bench runs sglang.bench_serving.
+# shape; workers run dynamo.sglang and the bench runs sglang.benchmark.serving.
 ---
 apiVersion: nvidia.com/v1alpha1
 kind: DynamoGraphDeployment
@@ -193,7 +193,7 @@ spec:
                 --tp-size ${TENSOR_PARALLEL:-1} \
                 --device xpu \
                 --attention-backend intel_xpu \
-                --disable-cuda-graph \
+                --disable-decode-cuda-graph --disable-prefill-cuda-graph \
                 --max-running-requests 40 \
                 --page-size 64 \
                 --dtype bfloat16 \
@@ -497,7 +497,7 @@ spec:
               echo "  REQUEST_RATE: ${REQUEST_RATE}"
               echo ""
 
-              python3 -m sglang.bench_serving \
+              python3 -m sglang.benchmark.serving \
                 --backend sglang-oai \
                 --base-url "http://$FRONTEND_HOST:$FRONTEND_PORT" \
                 --model "$MODEL_PATH" \

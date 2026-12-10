@@ -736,6 +736,15 @@ jobs:
                 exit 1
               fi
 
+              # sglang's bench prints no "Failed requests", so also hold the success
+              # count to the NUM_PROMPTS the bench script echoes before it runs
+              # (from intel-sandbox/scalable-deploy-intel PR #200).
+              EXPECTED_REQUESTS=$(echo "$LOGS" | grep -oP '^\s*NUM_PROMPTS:\s+\K\d+' | tail -1 || echo "")
+              if [ -n "$EXPECTED_REQUESTS" ] && [ "$SUCCESSFUL_REQUESTS" -lt "$EXPECTED_REQUESTS" ]; then
+                echo "ERROR: Benchmark validation failed - $SUCCESSFUL_REQUESTS of $EXPECTED_REQUESTS requests succeeded"
+                exit 1
+              fi
+
               echo "✓ Benchmark validation passed ($SUCCESSFUL_REQUESTS successful requests)"
               exit 0
             elif [ "$phase" = "Failed" ] || [ "$phase" = "Error" ]; then

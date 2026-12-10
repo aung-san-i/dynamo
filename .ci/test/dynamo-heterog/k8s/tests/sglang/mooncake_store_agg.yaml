@@ -130,7 +130,7 @@ spec:
                 --dtype bfloat16 \
                 --page-size 64 \
                 --mem-fraction-static 0.7 \
-                --disable-cuda-graph \
+                --disable-decode-cuda-graph --disable-prefill-cuda-graph \
                 --enable-hierarchical-cache \
                 --hicache-size 4 \
                 --hicache-write-policy write_through \

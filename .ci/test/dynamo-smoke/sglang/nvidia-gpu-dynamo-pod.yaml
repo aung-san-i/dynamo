@@ -70,7 +70,7 @@ spec:
         sleep 5
 
         echo "Starting Dynamo backend worker..."
-        { python -m dynamo.sglang --model-path Qwen/Qwen3-0.6B --page-size 64 --context-length 4096 --mem-fraction-static 0.7 --max-total-tokens 32768 --disable-cuda-graph 2>&1 | tee /tmp/backend.log; } &
+        { python -m dynamo.sglang --model-path Qwen/Qwen3-0.6B --page-size 64 --context-length 4096 --mem-fraction-static 0.7 --max-total-tokens 32768 --disable-decode-cuda-graph --disable-prefill-cuda-graph 2>&1 | tee /tmp/backend.log; } &
         backend_pid=$!
 
         # Wait for backend to initialize

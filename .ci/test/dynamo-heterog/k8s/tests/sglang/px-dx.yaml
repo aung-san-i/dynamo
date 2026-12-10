@@ -511,7 +511,7 @@ spec:
               echo "  REQUEST_RATE: ${REQUEST_RATE}"
               echo ""
 
-              python3 -m sglang.bench_serving \
+              python3 -m sglang.benchmark.serving \
                 --backend sglang-oai \
                 --base-url "http://$FRONTEND_HOST:$FRONTEND_PORT" \
                 --model "$MODEL_PATH" \
