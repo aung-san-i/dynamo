@@ -204,10 +204,55 @@ jobs:
       build_nvidia_image: 'pr-label'
 
   # ==========================================================================
+  # PR-XPU -- pr-xpu.yaml, on the same run page as the pipeline above.
+  # ==========================================================================
+  # Runs for the events `run` runs for (same condition), and only when `run`
+  # executed its vLLM half (output tests_vllm). PR-XPU tests vLLM only, so it
+  # follows the same labels: `xpu` when the path table selects vLLM,
+  # `xpu-test:vllm`, `xpu-test:all`, `/run_xpu_heterog [all|vllm]`, a sync PR.
+  # No label, or SGLang only => PR-XPU is skipped, and xpu-status-check accepts
+  # that skip. One run page and one `xpu-status-check` cover both workflows.
+  # pr-xpu.yaml has no pull_request or push trigger of its own for that
+  # reason: it would otherwise run a second time. Its nightly cron is separate
+  # and always runs everything.
+  #
+  # force_all_tests: true -- the decision is already made here, from the labels
+  # and the path table; pr-xpu.yaml's own changed-files must not re-decide it.
+  #
+  # `needs: [run]` + always(): AFTER the heterogeneous pipeline, whatever its
+  # result. The xpu-heterog-hardware slot above serializes RUNS, not the jobs
+  # inside one run, and both workflows deploy to the same cluster namespace
+  # and the same ResourceClaimTemplates; started side by side they would
+  # compete for the same XPU and NVIDIA nodes. The cost is wall-clock time: its
+  # second XPU build starts only once the pipeline above has finished.
+  #
+  # No concurrency block on this job: it already runs inside this run's
+  # xpu-heterog-hardware slot, and asking for that slot again would deadlock.
+  pr-xpu:
+    name: PR-XPU
+    needs: [run]
+    if: >-
+      always() &&
+      needs.run.outputs.tests_vllm == 'true' &&
+      ((github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'push' ||
+      (github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, '/run_xpu_heterogeneous') ||
+      startsWith(github.event.comment.body, '/run_xpu_heterog')) &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    uses: ./.github/workflows/pr-xpu.yaml
+    secrets: inherit
+    with:
+      force_all_tests: true
+
+  # ==========================================================================
   # STATUS CHECK -- the branch-protection context. Keep this job id.
   # ==========================================================================
   # A called workflow's conclusion is already the conjunction of its jobs, so
-  # asserting on needs.run.result covers the whole pipeline.
+  # asserting on needs.run.result and needs.pr-xpu.result covers both
+  # workflows. Both get the same per-event verdict below.
   #
   # `skipped` used to pass unconditionally. It no longer does, because with the
   # sync-only restriction removed a skip no longer means "not applicable" -- it
@@ -234,23 +279,31 @@ jobs:
   # cannot merge with a framework untested, whatever labels it carries.
   xpu-status-check:
     runs-on: xpu-heterogeneous-ubuntu-latest
-    needs: [run]
+    needs: [run, pr-xpu]
     if: always()
     steps:
-      - name: Check the XPU heterogeneous pipeline result
+      - name: Check the XPU heterogeneous pipeline and PR-XPU results
         env:
-          RESULT: ${{ needs.run.result }}
+          RUN_RESULT: ${{ needs.run.result }}
+          PR_XPU_RESULT: ${{ needs.pr-xpu.result }}
           EVENT: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           TEST_MODE: ${{ needs.run.outputs.test_mode }}
           NEEDS_VLLM: ${{ needs.run.outputs.needs_vllm }}
           NEEDS_SGLANG: ${{ needs.run.outputs.needs_sglang }}
           MISSING_TESTS: ${{ needs.run.outputs.missing_tests }}
+          TESTS_VLLM: ${{ needs.run.outputs.tests_vllm }}
         run: |
           echo "event: ${EVENT}"
-          echo "xpu-heterogeneous-run result: ${RESULT}"
+          echo "xpu-heterogeneous-run result: ${RUN_RESULT}"
+          echo "pr-xpu result: ${PR_XPU_RESULT} (vLLM half ran: ${TESTS_VLLM:-unset})"
           echo "test mode: ${TEST_MODE:-unset}; changed files need vLLM: ${NEEDS_VLLM:-unset}, SGLang: ${NEEDS_SGLANG:-unset}; needed but not tested: ${MISSING_TESTS:-none}"
-          case "${RESULT}" in
+
+          # Both verdicts are always printed; the check fails if either fails.
+          FAILED=0
+
+          # 1. The heterogeneous pipeline.
+          case "${RUN_RESULT}" in
             success)
               if [[ -n "${MISSING_TESTS}" ]]; then
                 add=""
@@ -260,9 +313,8 @@ jobs:
                   *)      add="xpu-test:all" ;;
                 esac
                 echo "::error::The changed files need the ${MISSING_TESTS/,/ and } XPU heterogeneous tests, but this PR's labels did not run them. Add the label '${add}'."
-                exit 1
-              fi
-              if [[ "${TEST_MODE}" == "none" ]]; then
+                FAILED=1
+              elif [[ "${TEST_MODE}" == "none" ]]; then
                 echo "OK: no test label, and the changed files need no XPU heterogeneous tests"
               else
                 echo "OK: XPU heterogeneous pipeline succeeded (mode ${TEST_MODE}), and it tested every framework the changed files need"
@@ -271,12 +323,36 @@ jobs:
             skipped)
               if [[ "${EVENT}" == "pull_request" ]]; then
                 echo "::error::The XPU heterogeneous pipeline did not run for this PR, so nothing has tested this commit. Head branch is in ${HEAD_REPO:-an unknown repository}, not ${GITHUB_REPOSITORY}, so the pipeline is not allowed to run it directly. It must be copied to a pull-request/N branch in ${GITHUB_REPOSITORY} first; that run reports against this same commit and will replace this failure."
-                exit 1
+                FAILED=1
+              else
+                echo "NOT APPLICABLE: ${EVENT} run with no pipeline to report on (no slash command, or the comment author is not an owner, member or collaborator). This result is filed against the default branch, not against any PR."
               fi
-              echo "NOT APPLICABLE: ${EVENT} run with no pipeline to report on (no slash command, or the comment author is not an owner, member or collaborator). This result is filed against the default branch, not against any PR."
               ;;
             *)
-              echo "::error::XPU heterogeneous pipeline ${RESULT}"
-              exit 1
+              echo "::error::XPU heterogeneous pipeline ${RUN_RESULT}"
+              FAILED=1
               ;;
           esac
+
+          # 2. PR-XPU. It runs exactly when the pipeline ran its vLLM half, so
+          # a skip is correct when that half did not run (no label, SGLang
+          # only, or the pipeline itself skipped -- judged above), and wrong
+          # when it did.
+          case "${PR_XPU_RESULT}" in
+            success)
+              echo "OK: PR-XPU (pr-xpu.yaml) succeeded"
+              ;;
+            skipped)
+              if [[ "${TESTS_VLLM}" == "true" ]]; then
+                echo "::error::PR-XPU (pr-xpu.yaml) was skipped although this run executed the vLLM tests"
+                FAILED=1
+              else
+                echo "NOT APPLICABLE: PR-XPU runs only when the vLLM tests run, and this run did not run them (test mode ${TEST_MODE:-unset})"
+              fi
+              ;;
+            *)
+              echo "::error::PR-XPU (pr-xpu.yaml) ${PR_XPU_RESULT}"
+              FAILED=1
+              ;;
+          esac
+          exit "${FAILED}"
