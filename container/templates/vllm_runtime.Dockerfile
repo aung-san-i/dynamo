@@ -559,6 +559,28 @@ RUN --mount=type=bind,source=./container/deps/requirements.vllm.txt,target=/tmp/
     rm -rf /opt/uv/cache
 {% endif %}
 
+{% if device == "xpu" %}
+# XPU: move LMCache to requirements.vllm.txt's pin (the CUDA image's version).
+# vllm-openai-xpu:v0.35.0 ships lmcache 0.5.7.post1 (vLLM v0.35.0
+# requirements/test/kv_connectors_xpu.txt), and none of its connectors runs on
+# vLLM 0.35: the legacy LMCacheConnectorV1 import path is gone, its in-process
+# adapter fails "unsupported vLLM version", and vLLM 0.35's LMCacheMPConnector
+# needs >=0.5.8 (server_urls). vLLM main pins lmcache==0.5.8 for XPU too
+# (requirements/test/kv_connectors_xpu.in). --no-deps: the base already holds
+# LMCache's dependencies; 0.5.8 needs nothing new (pip check flags only its
+# opentelemetry upper bounds, which vLLM overrides the same way in
+# kv_connectors_xpu.overrides). The check fails the build if the pin line is
+# missing or the installed version is not the pinned one.
+RUN --mount=type=bind,source=./container/deps/requirements.vllm.txt,target=/tmp/requirements.vllm.txt \
+    --mount=type=cache,id=uv-root-{{ context.dynamo.uv_version }},target=/root/.cache/uv,sharing=locked \
+    export UV_CACHE_DIR=/root/.cache/uv && \
+    grep -E '^lmcache==' /tmp/requirements.vllm.txt > /tmp/requirements.lmcache.txt && \
+    uv pip install {{ pip_target }} --no-deps --requirement /tmp/requirements.lmcache.txt && \
+    /opt/venv/bin/python -c "import importlib.metadata as m, sys; want=open('/tmp/requirements.lmcache.txt').read().split('==', 1)[1].split()[0]; got=m.version('lmcache'); print(f'lmcache {got} (pin {want})'); sys.exit(0 if got == want else 1)" && \
+    rm -f /tmp/requirements.lmcache.txt && \
+    rm -rf /opt/uv/cache
+{% endif %}
+
 # Remove the vLLM source tree shipped in the base image to avoid pytest
 # collection conflicts (duplicate conftest plugin registration) and stale
 # tool scripts referencing files not present in Dynamo's build context.
