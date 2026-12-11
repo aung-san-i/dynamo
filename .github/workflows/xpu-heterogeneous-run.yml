@@ -727,7 +727,7 @@ jobs:
   #
   # Three deliberate differences from build-xpu:
   #   1. --cuda-version is required for the cuda device (render.py accepts only
-  #      13.0 for vllm); the xpu render omits it entirely.
+  #      13.2 for vllm since ai-dynamo/dynamo#20231); the xpu render omits it entirely.
   #   2. No test image is built. Dockerfile.test is only ever consumed by the
   #      xpu smoke path -- the heterog manifests reference the runtime image
   #      alone, so building it here would be dead weight.
@@ -749,7 +749,7 @@ jobs:
       FRAMEWORK: vllm
       TARGET: runtime
       DEVICE: cuda
-      CUDA_VERSION: "13.0"
+      CUDA_VERSION: "13.2"
       PLATFORM: linux/amd64
     steps:
       - name: Checkout code
@@ -774,7 +774,7 @@ jobs:
           echo "::endgroup::"
 
           # cuda keeps its version in the filename (unlike xpu, where render.py
-          # clears it): vllm-runtime-cuda13.0-amd64-rendered.Dockerfile
+          # clears it): vllm-runtime-cuda13.2-amd64-rendered.Dockerfile
           ARCH="${PLATFORM##*/}"
           RENDERED="container/${FRAMEWORK}-${TARGET}-${DEVICE}${CUDA_VERSION}-${ARCH}-rendered.Dockerfile"
           if [[ ! -f "${RENDERED}" ]]; then
