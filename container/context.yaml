@@ -175,13 +175,34 @@ sglang:
         baseline_sbom: sglang-base-enterprise-nightly@05cefb68
   xpu:
     base_image: lmsysorg/sglang
-    base_image_tag: v0.5.23-xpu
+    # v1.0.0-xpu: index sha256:73f90b4562492532081176993f9870f905ea86ee4bd9d4d415723a329acc18f9,
+    # linux/amd64 sha256:5cc5a1f71c439b73a93163b5bd42edcf404f8046b412c92ec046af614f733908
+    # (single arch). Same SGLang release as sglang.cuda13.0 (v1.0.0-cu130-runtime),
+    # so XPU and NVIDIA workers run the same SGLang.
+    base_image_tag: v1.0.0-xpu
     runtime_image: lmsysorg/sglang
-    runtime_image_tag: v0.5.23-xpu
-    baseline_sbom: sglang@f5627c5e
+    runtime_image_tag: v1.0.0-xpu
+    baseline_sbom: sglang@73f90b45
     # NIXL for the SGLang XPU source build. CUDA uses upstream's NIXL.
+    # v1.5.2 on purpose: the NVIDIA worker's lmsysorg/sglang:v1.0.0-cu130-runtime
+    # ships nixl 1.5.2, and this build replaces the v1.0.0-xpu image's nixl 1.6.0
+    # with it, so both sides of the NIXL handshake run the same version.
+    # UCX v1.23.0 = the release of the earlier v1.23.0-rc1.
     nixl_ref: v1.5.2
-    nixl_ucx_ref: v1.23.0-rc1
+    nixl_ucx_ref: v1.23.0
+    # KV-cache stacks built from source into the XPU runtime (no XPU wheels on
+    # PyPI), for the lmcache-agg, mooncake-store-agg and px-dx-mooncake XPU
+    # heterog tests. Same refs as intel-sandbox/scalable-deploy-intel's
+    # docker/Dockerfile.dynamo_xpu, where those tests pass.
+    #   lmcache_ref  v0.5.9-xpu = LMCache release 0.5.9 (SYCL build), as in
+    #                intel-sandbox/scalable-deploy-intel PR #200, whose SGLang
+    #                lmcache-agg passes on this v1.0.0-xpu image (was v0.5.7-xpu)
+    #   mooncake_ref e5ef0e42 = v0.3.14 (PR #200's ref) + 5 commits, among them
+    #                the XPU IPC fix Mooncake#5026; it carries the XPU build fix
+    #                (Mooncake#5176), plus
+    #                deps/sglang/xpu/mooncake-xpu-pin-store-segments_pr5160.patch
+    lmcache_ref: v0.5.9-xpu
+    mooncake_ref: e5ef0e42
   enable_media_ffmpeg: "true"
   enable_gpu_memory_service: "true"
   enable_modelexpress: "true"
