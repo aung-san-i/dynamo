@@ -9,7 +9,7 @@ Two separate questions, answered separately:
 
   needs_*  What the CHANGED FILES require (the path table). Computed whenever
            there is a diff, even when nothing runs, so xpu-status-check can
-           fail a PR whose files need XPU tests that its labels did not ask for.
+           name the XPU tests a PR's files need that its labels did not ask for.
   run_*    What THIS RUN executes, from the test mode guard resolved. Each
            label runs its own framework and nothing else:
              none    no test label                  -> nothing runs
@@ -23,8 +23,9 @@ Two separate questions, answered separately:
                      [all]
   missing_tests
            The frameworks the changed files need but this run did not test
-           ("vLLM", "SGLang", "vLLM,SGLang" or empty). xpu-status-check fails
-           when it is not empty.
+           ("vLLM", "SGLang", "vLLM,SGLang" or empty). When it is not empty,
+           xpu-status-check fails if the PR has no test label (mode none), and
+           passes with a warning naming the untested framework otherwise.
 
 The path table is the `core`, `vllm` and `sglang` filters of
 .github/filters.yaml, with one refinement: `core` lists container/context.yaml,

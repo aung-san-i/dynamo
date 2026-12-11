@@ -121,9 +121,22 @@ on:
       needs_vllm:
         description: "'true' when the changed files require the vLLM tests"
         value: ${{ jobs.changed-files.outputs.needs_vllm }}
+      tests_vllm:
+        description: >-
+          'true' when this run executes the vLLM half (the same core || vllm
+          gate its vLLM jobs use). pr-xpu-heterogeneous.yaml runs PR-XPU only
+          then.
+        value: ${{ jobs.changed-files.outputs.core == 'true' || jobs.changed-files.outputs.vllm == 'true' }}
       needs_sglang:
         description: "'true' when the changed files require the SGLang tests"
         value: ${{ jobs.changed-files.outputs.needs_sglang }}
+      docker_image_gpu:
+        description: >-
+          The NVIDIA image this run's vLLM tests used (resolve-images: the one
+          build-nvidia built from the branch, or the pinned one). Empty when
+          the vLLM half did not run. pr-xpu-heterogeneous.yaml hands it to
+          PR-XPU so both workflows test the same NVIDIA vLLM version.
+        value: ${{ jobs.resolve-images.outputs.docker_image_gpu }}
 
 permissions:
   contents: read
@@ -866,7 +879,7 @@ jobs:
   #
   # Three deliberate differences from build-xpu:
   #   1. --cuda-version is required for the cuda device (render.py accepts only
-  #      13.0 for vllm); the xpu render omits it entirely.
+  #      13.2 for vllm since ai-dynamo/dynamo#20231); the xpu render omits it entirely.
   #   2. No test image is built. Dockerfile.test is only ever consumed by the
   #      xpu smoke path -- the heterog manifests reference the runtime image
   #      alone, so building it here would be dead weight.
@@ -888,7 +901,7 @@ jobs:
       FRAMEWORK: vllm
       TARGET: runtime
       DEVICE: cuda
-      CUDA_VERSION: "13.0"
+      CUDA_VERSION: "13.2"
       PLATFORM: linux/amd64
     steps:
       - name: Checkout code
@@ -913,7 +926,7 @@ jobs:
           echo "::endgroup::"
 
           # cuda keeps its version in the filename (unlike xpu, where render.py
-          # clears it): vllm-runtime-cuda13.0-amd64-rendered.Dockerfile
+          # clears it): vllm-runtime-cuda13.2-amd64-rendered.Dockerfile
           ARCH="${PLATFORM##*/}"
           RENDERED="container/${FRAMEWORK}-${TARGET}-${DEVICE}${CUDA_VERSION}-${ARCH}-rendered.Dockerfile"
           if [[ ! -f "${RENDERED}" ]]; then
@@ -1169,6 +1182,26 @@ jobs:
   # `${TENSOR_PARALLEL:-N}` apply -- identical to omitting the input as the
   # chained file does.
   #
+  # pr_num_prompts: the bench request count on PRE-MERGE runs ('' = the
+  # manifest's own NUM_PROMPTS, 160 for the two multimodal tests). The two
+  # multimodal tests send 20 images + 6300 tokens per request; at 160 requests
+  # e-pd-2nodes benchmarked for 1400 s and epd-3way-2node for 317 s (run
+  # 45253131758). 16 = 2 rounds at concurrency 8, same request shape, so a PR
+  # still exercises a full, queued load. Nightly and post-merge keep 160 for
+  # the performance numbers.
+  #
+  # omni-ar-dit-2nodes reads the same input as its NUM_REQUESTS: sequential
+  # 1024x1024, 50-step images of ~150 s each (run 45253131758: smoke test +
+  # 5 timed = 15 of its 18 min). PR runs time 1 request after the smoke test;
+  # nightly and post-merge keep 5.
+  #
+  # The count also picks the prompts: vllm bench's random-mm dataset draws
+  # input_lens, output_lens and offsets with size=num_prompts from one seeded
+  # generator (vllm/benchmarks/datasets.py), so 16 requests are NOT the first
+  # 16 of the 160. With 24 (run 48653180834) the frontend rejected request 14
+  # of e-pd-2nodes with 400 "invalid request parameters". If a count fails
+  # that way, the cause is that prompt's content, and it repeats every run.
+  #
   # Per-test notes, kept from xpu-heterogeneous-run.yml:
   #   e-pd-2nodes         manifest default Qwen/Qwen3-VL-32B-Instruct-FP8, a
   #                       multimodal model the encode split needs.
@@ -1214,6 +1247,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-kueue
             pipeline_model: true
             expect_benchmark_result: true
+            pr_num_prompts: ''
           - test_name: pn-dx
             title: "Heterog: NVIDIA Prefill + XPU Decode"
             test_yaml: pn-dx.yaml
@@ -1221,6 +1255,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-kueue
             pipeline_model: true
             expect_benchmark_result: true
+            pr_num_prompts: ''
           - test_name: e-pd-2nodes
             title: "Heterog: XPU Encode + NVIDIA Prefill-Decode"
             test_yaml: e-pd_2nodes.yaml
@@ -1228,6 +1263,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-kueue
             pipeline_model: false
             expect_benchmark_result: true
+            pr_num_prompts: '16'
           - test_name: px-dn-hnd-tp2
             title: "Heterog: XPU Prefill TP2 + NVIDIA Decode (HND)"
             test_yaml: px-dn-hnd-tp2.yaml
@@ -1235,6 +1271,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-kueue
             pipeline_model: false
             expect_benchmark_result: true
+            pr_num_prompts: ''
           - test_name: px-dx
             title: "Heterog: XPU Prefill + XPU Decode (one node)"
             test_yaml: px-dx.yaml
@@ -1242,6 +1279,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-kueue
             pipeline_model: true
             expect_benchmark_result: true
+            pr_num_prompts: ''
           - test_name: epd-3way-2node
             title: "Heterog: XPU Encode + NVIDIA Prefill + NVIDIA Decode"
             test_yaml: epd_3way_2node.yaml
@@ -1249,6 +1287,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-vf-kueue
             pipeline_model: false
             expect_benchmark_result: true
+            pr_num_prompts: '16'
           - test_name: omni-ar-dit-2nodes
             title: "Omni: NVIDIA AR + XPU DiT (GLM-Image)"
             test_yaml: omni_ar-dit_2nodes.yaml
@@ -1256,6 +1295,7 @@ jobs:
             nvidia_resource_template: onenvidia-rdma-vf-kueue
             pipeline_model: false
             expect_benchmark_result: false
+            pr_num_prompts: '1'
     uses: ./.github/workflows/epd-test-template.yml
     secrets: inherit
     with:
@@ -1272,6 +1312,8 @@ jobs:
       model: ${{ matrix.pipeline_model && inputs.model || '' }}
       tensor_parallel: ${{ matrix.pipeline_model && inputs.tensor_parallel || '' }}
       expect_benchmark_result: ${{ matrix.expect_benchmark_result }}
+      # Fewer requests on PR runs only; '' keeps the manifest's NUM_PROMPTS.
+      num_prompts: ${{ inputs.phase == 'pre-merge' && matrix.pr_num_prompts || '' }}
 
   # ============================================================================
   # IMAGE CLEANUP – worker nodes

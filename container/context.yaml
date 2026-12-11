@@ -89,8 +89,11 @@ vllm:
     base_image_tag: 26.05-cuda13.2-devel-ubuntu24.04
     runtime_image_tag: v0.35.0
     python_version: "3.14"
-    # Temporary pin to vLLM-Omni #11936 (includes #11874 vLLM 0.35 rebase + Python 3.14 / dep alignment); replace with v0.35.0 once published.
-    vllm_omni_ref: "1f5a4c31fbbc1b83397f7463212e0a735ddfb968"
+    # vLLM-Omni v0.35.0rc1 (commit 3c25397f, 2026-12-11): targets vLLM v0.35.0,
+    # Requires-Python <3.15, transformers >=5.16.1,<5.26.0 (this image: 5.22.0).
+    # The PyPI wheel carries the CUDA dependency set. Same commit as xpu below,
+    # so heterogeneous omni legs run one Omni. Replace with v0.35.0 once published.
+    vllm_omni_ref: "v0.35.0rc1"
     # Baseline is vllm-openai's TRUE base, nvidia/cuda:13.0.2-base-ubuntu24.04
     # (Docker Hub), NOT a self-baseline of the third-party vllm/vllm-openai image.
     # vllm-openai is built FROM nvidia/cuda, so this attributes everything vLLM
@@ -122,24 +125,39 @@ vllm:
   xpu:
     base_image: vllm/vllm-openai-xpu
     runtime_image: vllm/vllm-openai-xpu
-    base_image_tag: v0.34.0
-    runtime_image_tag: v0.34.0
-    baseline_sbom: vllm-openai-xpu@cb55d8cf
+    base_image_tag: v0.35.0
+    runtime_image_tag: v0.35.0
+    # vllm/vllm-openai-xpu:v0.35.0 runs Python 3.14 (docker/Dockerfile.xpu:48).
+    python_version: "3.14"
+    # vLLM-Omni v0.35.0rc1 (commit 3c25397f, 2026-12-11), the same release as cuda13.2.
+    # Requires-Python <3.15 and transformers >=5.16.1,<5.26.0, both met by this image
+    # (Python 3.14, transformers 5.23.0). A tag installs the PyPI wheel, whose
+    # dependency list is the CUDA one: requirements/xpu.txt's auto-round-lib>=0.17.0 is
+    # not applied, so the base's auto-round-lib 0.16.0 stays (used only for AutoRound-
+    # quantized models and some sparse-attention backends), and onnx is added. The
+    # commit as a 40-char SHA would build from source with the XPU list instead.
+    # Replace with v0.35.0 once published.
+    vllm_omni_ref: "v0.35.0rc1"
+    baseline_sbom: vllm-openai-xpu@93ce21e9
     # NIXL for the XPU source build. CUDA uses upstream vLLM's NIXL.
-    # v1.5.2 is the NIXL vLLM 0.34 pins (requirements/kv_connectors.txt); its
+    # v1.5.2 is the NIXL vLLM 0.35 pins (requirements/kv_connectors.txt); its
     # NIXL connector still accepts NIXL >= 1.5.0 (check_nixl_version).
     nixl_ref: v1.5.2
-    nixl_ucx_ref: v1.23.0-rc1
+    # UCX v1.23.0 is the release on the v1.23.x line vLLM 0.35 builds (Dockerfile.xpu:179).
+    nixl_ucx_ref: v1.23.0
   cpu:
     base_image: ubuntu
     runtime_image: vllm/vllm-openai-cpu
     base_image_tag: 22.04
-    runtime_image_tag: v0.34.0
+    runtime_image_tag: v0.35.0
+    # vllm/vllm-openai-cpu:v0.35.0 runs Python 3.14 (label ai.vllm.build.python-version).
+    python_version: "3.14"
+    # vLLM-Omni: the shared vllm_omni_ref below (v0.35.0rc1 allows Python 3.14).
     # No baseline_sbom: cpu images are unshipped and skip the compliance stages.
     # NIXL for the CPU source build.
     nixl_ref: v1.5.2
-    nixl_ucx_ref: v1.23.0-rc1
-  vllm_omni_ref: "v0.34.0"
+    nixl_ucx_ref: v1.23.0
+  vllm_omni_ref: "v0.35.0rc1"
   enable_media_ffmpeg: "true"
   enable_gpu_memory_service: "true"
   enable_modelexpress: "true"
