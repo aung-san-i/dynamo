@@ -334,6 +334,13 @@ jobs:
           # kueue.x-k8s.io/queue-name is mandatory on this cluster, a
           # single-member pod group lets Kueue admit the claim, and
           # dynamo.intel.com/node=xpu_node pins it to the XPU node.
+          # retriable-in-group "false": without it Kueue (v0.18) treats a
+          # failed Pod of a group as waiting for a replacement, keeps the
+          # Workload admitted and the Pod's kueue.x-k8s.io/managed finalizer
+          # on, so even the "Delete the Pod" step below cannot remove it and
+          # its XPU card + RDMA quota stay held (run 48696243172's xpu1 Pod
+          # blocked every later test on 2026-12-11). With it, a failed Pod
+          # finishes the group and the quota is freed.
           jq -n \
             --arg pod "${POD}" --arg image "${TEST_IMAGE}" --arg script "${SCRIPT}" \
             --arg queue "${KUEUE_QUEUE}" --arg node "${XPU_NODE_LABEL}" \
@@ -351,7 +358,10 @@ jobs:
                   "kueue.x-k8s.io/queue-name": $queue,
                   "kueue.x-k8s.io/pod-group-name": $pod
                 },
-                annotations: {"kueue.x-k8s.io/pod-group-total-count": "1"}
+                annotations: {
+                  "kueue.x-k8s.io/pod-group-total-count": "1",
+                  "kueue.x-k8s.io/retriable-in-group": "false"
+                }
               },
               spec: {
                 restartPolicy: "Never",
