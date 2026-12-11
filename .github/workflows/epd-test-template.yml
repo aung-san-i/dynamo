@@ -693,7 +693,23 @@ jobs:
               # failed ... Error: Not Found" when the frontend 404s) while the
               # container still exits 0 and the pod reports phase=Succeeded.
               # Detect those crash markers explicitly and fail.
-              if echo "$LOGS" | grep -Eq 'Traceback \(most recent call last\)|Initial test run failed'; then
+              #
+              # Not a crash: vLLM's optional-module probe
+              # (vllm/utils/import_utils.py _has_module) logs "Module <x> was
+              # found but failed to import", then the caught traceback, ending
+              # in its exception line. vLLM 0.35 images without torchcodec
+              # print it at every `vllm bench` start (run 48690406358, px-dn:
+              # 100/100 OK, exit 0). Drop exactly that block before looking:
+              # the notice, its "Traceback" line, the indented frames and the
+              # one exception line that ends it. Any other line ends the skip,
+              # and any other traceback still fails.
+              CRASH_LOGS=$(printf '%s\n' "$LOGS" | awk '
+                /^Module .* was found but failed to import$/ { skip = 1; next }
+                skip && /^Traceback \(most recent call last\):$/ { next }
+                skip && /^[ \t]/ { next }
+                skip && /^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception)(:|$)/ { skip = 0; next }
+                { skip = 0; print }')
+              if printf '%s\n' "$CRASH_LOGS" | grep -Eq 'Traceback \(most recent call last\)|Initial test run failed'; then
                 echo "ERROR: Benchmark run crashed (traceback / 'Initial test run failed' found in logs)"
                 "$RUNNER_TEMP/dump-diagnostics.sh" bench-crashed || true
                 exit 1
