@@ -130,6 +130,13 @@ on:
       needs_sglang:
         description: "'true' when the changed files require the SGLang tests"
         value: ${{ jobs.changed-files.outputs.needs_sglang }}
+      docker_image_gpu:
+        description: >-
+          The NVIDIA image this run's vLLM tests used (resolve-images: the one
+          build-nvidia built from the branch, or the pinned one). Empty when
+          the vLLM half did not run. pr-xpu-heterogeneous.yaml hands it to
+          PR-XPU so both workflows test the same NVIDIA vLLM version.
+        value: ${{ jobs.resolve-images.outputs.docker_image_gpu }}
 
 permissions:
   contents: read

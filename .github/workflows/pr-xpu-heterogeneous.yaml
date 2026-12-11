@@ -246,6 +246,10 @@ jobs:
     secrets: inherit
     with:
       force_all_tests: true
+      # The NVIDIA image `run` tested with (built from this branch when the PR
+      # has the build_nvidia_image label), so PR-XPU's NVIDIA workers run the
+      # same vLLM version as its XPU workers and as the pipeline above.
+      docker_image_gpu: ${{ needs.run.outputs.docker_image_gpu }}
 
   # ==========================================================================
   # STATUS CHECK -- the branch-protection context. Keep this job id.

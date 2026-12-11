@@ -50,6 +50,14 @@ on:
         required: false
         type: boolean
         default: false
+      docker_image_gpu:
+        description: >-
+          NVIDIA image for the NVIDIA workers. pr-xpu-heterogeneous.yaml passes
+          the one its heterogeneous run tested with (built from the branch
+          under the build_nvidia_image label). Empty = the nightly image.
+        required: false
+        type: string
+        default: ''
 
 # Standalone (the nightly cron, github.workflow == 'PR-XPU'): one run per ref,
 # a newer one cancels an older one, as before.
@@ -152,8 +160,33 @@ jobs:
       - name: Set shared images
         id: shared-images
         shell: bash
+        env:
+          PASSED_IMAGE: ${{ inputs.docker_image_gpu }}
+          NIGHTLY_IMAGE: nvcr.io/nvidia/ai-dynamo/vllm-runtime-nightly:latest
         run: |
-          echo "docker_image_gpu=nvcr.io/nvidia/ai-dynamo/vllm-runtime-nightly:latest" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          # The caller's image keeps PR-XPU on the same NVIDIA vLLM version as
+          # the heterogeneous run (and as the XPU image built from this
+          # branch). The nightly image is only the fallback: the nightly cron,
+          # or a caller with no image to pass.
+          if [[ -n "${PASSED_IMAGE}" ]]; then
+            image="${PASSED_IMAGE}"
+            origin="passed by the caller (the heterogeneous run's NVIDIA image)"
+          else
+            image="${NIGHTLY_IMAGE}"
+            origin="nightly fallback (no image passed)"
+            if [[ "${GITHUB_EVENT_NAME}" != "schedule" ]]; then
+              echo "::warning::No NVIDIA image passed in; using ${NIGHTLY_IMAGE}, which may run a different vLLM version than the XPU image"
+            fi
+          fi
+          echo "docker_image_gpu=${image}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### 🧩 PR-XPU NVIDIA image"
+            echo "| Property | Value |"
+            echo "|----------|-------|"
+            printf '| GPU image | `%s` |\n' "${image}"
+            printf '| Origin | %s |\n' "${origin}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # ============================================================================
   # BUILD XPU IMAGE
