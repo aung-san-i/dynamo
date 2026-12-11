@@ -126,8 +126,11 @@ vllm:
     runtime_image_tag: v0.35.0
     # vllm/vllm-openai-xpu:v0.35.0 runs Python 3.14 (docker/Dockerfile.xpu:48).
     python_version: "3.14"
-    # vLLM-Omni 0.34.0 caps Requires-Python <3.14; re-pin once a v0.35 / Python 3.14 release is published.
-    vllm_omni_ref: ""
+    # vLLM-Omni main d4b49868 (vllm-omni#11573, "Fix Intel CI on vLLM v0.35.0", 2026-12-10):
+    # Requires-Python >=3.11,<3.15 and transformers >=5.16.1,<5.26.0, both met by this image
+    # (Python 3.14, transformers 5.23.0). A 40-char SHA installs from the GitHub archive
+    # (install_vllm_omni.sh). Replace with v0.35.0 once published.
+    vllm_omni_ref: "d4b49868fb56011b7a7281b8d8d09d314d472900"
     baseline_sbom: vllm-openai-xpu@93ce21e9
     # NIXL for the XPU source build. CUDA uses upstream vLLM's NIXL.
     # v1.5.2 is the NIXL vLLM 0.35 pins (requirements/kv_connectors.txt); its
