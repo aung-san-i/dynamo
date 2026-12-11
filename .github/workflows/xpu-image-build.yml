@@ -72,8 +72,10 @@ jobs:
       DEVICE: ${{ inputs.device }}
       TARGET: runtime
       PLATFORM: linux/amd64
-      # render.py accepts only 13.0 for vllm/sglang on cuda; ignored for xpu.
-      CUDA_VERSION: "13.0"
+      # render.py accepts one CUDA version per framework: 13.2 for vllm (since
+      # ai-dynamo/dynamo#20231), 13.0 for sglang (container/render.py valid_inputs).
+      # Ignored for xpu.
+      CUDA_VERSION: ${{ inputs.framework == 'sglang' && '13.0' || '13.2' }}
       REGISTRY: sc09super01-srv.intel.com/dynamo
     steps:
       - name: Validate inputs

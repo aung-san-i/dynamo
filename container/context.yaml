@@ -190,6 +190,19 @@ sglang:
     # UCX v1.23.0 = the release of the earlier v1.23.0-rc1.
     nixl_ref: v1.5.2
     nixl_ucx_ref: v1.23.0
+    # KV-cache stacks built from source into the XPU runtime (no XPU wheels on
+    # PyPI), for the lmcache-agg, mooncake-store-agg and px-dx-mooncake XPU
+    # heterog tests. Same refs as intel-sandbox/scalable-deploy-intel's
+    # docker/Dockerfile.dynamo_xpu, where those tests pass.
+    #   lmcache_ref  v0.5.9-xpu = LMCache release 0.5.9 (SYCL build), as in
+    #                intel-sandbox/scalable-deploy-intel PR #200, whose SGLang
+    #                lmcache-agg passes on this v1.0.0-xpu image (was v0.5.7-xpu)
+    #   mooncake_ref e5ef0e42 = v0.3.14 (PR #200's ref) + 5 commits, among them
+    #                the XPU IPC fix Mooncake#5026; it carries the XPU build fix
+    #                (Mooncake#5176), plus
+    #                deps/sglang/xpu/mooncake-xpu-pin-store-segments_pr5160.patch
+    lmcache_ref: v0.5.9-xpu
+    mooncake_ref: e5ef0e42
   enable_media_ffmpeg: "true"
   enable_gpu_memory_service: "true"
   enable_modelexpress: "true"
