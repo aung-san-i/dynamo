@@ -397,7 +397,7 @@ jobs:
   #
   # Differences from build-xpu above, all inherited from the PR workflow:
   #   1. --cuda-version is required for the cuda device (render.py accepts only
-  #      13.0 for vllm); the xpu render omits it entirely.
+  #      13.2 for vllm since ai-dynamo/dynamo#20231); the xpu render omits it entirely.
   #   2. --output-short-filename is deliberately NOT passed. build-xpu above does
   #      pass it, so it writes container/rendered.Dockerfile; taking the long
   #      per-device name here keeps the two renders on distinct paths so neither
@@ -420,7 +420,7 @@ jobs:
       FRAMEWORK: vllm
       TARGET: runtime
       DEVICE: cuda
-      CUDA_VERSION: "13.0"
+      CUDA_VERSION: "13.2"
       PLATFORM: linux/amd64
     steps:
       # No nvidia-specific build ref input: this follows CHECKOUT_COMMIT, so the
@@ -448,7 +448,7 @@ jobs:
           # <framework>-<target>-<device><cuda_version>-<arch>-rendered.Dockerfile
           # with the arch normalized from --platform (linux/amd64 -> amd64). cuda
           # keeps its version segment, unlike xpu where render.py clears it:
-          # vllm-runtime-cuda13.0-amd64-rendered.Dockerfile
+          # vllm-runtime-cuda13.2-amd64-rendered.Dockerfile
           ARCH="${PLATFORM##*/}"
           RENDERED="container/${FRAMEWORK}-${TARGET}-${DEVICE}${CUDA_VERSION}-${ARCH}-rendered.Dockerfile"
           if [[ ! -f "${RENDERED}" ]]; then

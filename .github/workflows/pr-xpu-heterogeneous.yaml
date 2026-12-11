@@ -204,10 +204,98 @@ jobs:
       build_nvidia_image: 'pr-label'
 
   # ==========================================================================
+  # PR-XPU -- pr-xpu.yaml, on the same run page as the pipeline above.
+  # ==========================================================================
+  # Runs for the events `run` runs for (same condition), and only when `run`
+  # executed its vLLM half (output tests_vllm). PR-XPU tests vLLM only, so it
+  # follows the same labels: `xpu` when the path table selects vLLM,
+  # `xpu-test:vllm`, `xpu-test:all`, `/run_xpu_heterog [all|vllm]`, a sync PR.
+  # No label, or SGLang only => PR-XPU is skipped, and xpu-status-check accepts
+  # that skip. One run page and one `xpu-status-check` cover both workflows.
+  # pr-xpu.yaml has no pull_request or push trigger of its own for that
+  # reason: it would otherwise run a second time. Its nightly cron is separate
+  # and always runs everything.
+  #
+  # force_all_tests: true -- the decision is already made here, from the labels
+  # and the path table; pr-xpu.yaml's own changed-files must not re-decide it.
+  #
+  # `needs: [run]` + always(): AFTER the heterogeneous pipeline, whatever its
+  # result. The xpu-heterog-hardware slot above serializes RUNS, not the jobs
+  # inside one run, and both workflows deploy to the same cluster namespace
+  # and the same ResourceClaimTemplates; started side by side they would
+  # compete for the same XPU and NVIDIA nodes. The cost is wall-clock time: its
+  # second XPU build starts only once the pipeline above has finished.
+  #
+  # No concurrency block on this job: it already runs inside this run's
+  # xpu-heterog-hardware slot, and asking for that slot again would deadlock.
+  pr-xpu:
+    name: PR-XPU
+    needs: [run]
+    if: >-
+      always() &&
+      needs.run.outputs.tests_vllm == 'true' &&
+      ((github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'push' ||
+      (github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, '/run_xpu_heterogeneous') ||
+      startsWith(github.event.comment.body, '/run_xpu_heterog')) &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    uses: ./.github/workflows/pr-xpu.yaml
+    secrets: inherit
+    with:
+      force_all_tests: true
+      # The NVIDIA image `run` tested with (built from this branch when the PR
+      # has the build_nvidia_image label), so PR-XPU's NVIDIA workers run the
+      # same vLLM version as its XPU workers and as the pipeline above.
+      docker_image_gpu: ${{ needs.run.outputs.docker_image_gpu }}
+
+  # ==========================================================================
+  # PR-XPU SGLang -- upstream's SGLang XPU pytest (ai-dynamo/dynamo#19727's
+  # tests/serve/test_sglang_xpu.py), on the cluster's XPU node.
+  # ==========================================================================
+  # The SGLang counterpart of PR-XPU's XPU-CI stage: the same xpu-ci-k8s.yaml,
+  # framework sglang, #19727's markers. It runs only when `run` executed its
+  # SGLang half (output tests_sglang): `xpu-test:sglang`, `xpu-test:all`,
+  # `/run_xpu_heterog [all|sglang]`, a sync PR. No label, or vLLM only => it is
+  # skipped, and xpu-status-check accepts that skip.
+  #
+  # Called directly, not through pr-xpu.yaml: pr-xpu.yaml also runs vLLM
+  # heterog legs, which an SGLang-only run must not start.
+  #
+  # `needs: [run, pr-xpu]` + always(): after both, whatever their result, for
+  # the same reason PR-XPU waits for `run` (one cluster, the same
+  # ResourceClaimTemplates). It builds from the commit `run` tested.
+  # No concurrency block, as for PR-XPU.
+  pr-xpu-sglang:
+    name: PR-XPU SGLang
+    needs: [run, pr-xpu]
+    if: >-
+      always() &&
+      needs.run.outputs.tests_sglang == 'true' &&
+      ((github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'push' ||
+      (github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, '/run_xpu_heterogeneous') ||
+      startsWith(github.event.comment.body, '/run_xpu_heterog')) &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    uses: ./.github/workflows/xpu-ci-k8s.yaml
+    secrets: inherit
+    with:
+      framework: sglang
+      pytest_markers: 'sglang and pre_merge and not multimodal'
+      source_ref: ${{ needs.run.outputs.checkout_ref }}
+      pr_number: ${{ needs.run.outputs.pr_number }}
+
+  # ==========================================================================
   # STATUS CHECK -- the branch-protection context. Keep this job id.
   # ==========================================================================
   # A called workflow's conclusion is already the conjunction of its jobs, so
-  # asserting on needs.run.result covers the whole pipeline.
+  # asserting on needs.run.result and needs.pr-xpu.result covers both
+  # workflows. Both get the same per-event verdict below.
   #
   # `skipped` used to pass unconditionally. It no longer does, because with the
   # sync-only restriction removed a skip no longer means "not applicable" -- it
@@ -228,29 +316,52 @@ jobs:
   #
   # A non-success, non-skipped result always fails, as before.
   #
-  # `success` alone is not enough: each label runs only its own framework, so
-  # the run reports missing_tests, the frameworks the changed files need but
-  # this run did not test. Not empty => FAIL, naming the label to add. So a PR
-  # cannot merge with a framework untested, whatever labels it carries.
+  # missing_tests: the frameworks the changed files need but this run did not
+  # test (each label runs only its own framework). The verdict follows the
+  # label, so a green check means "everything this PR's label asked for ran
+  # and passed", and red means a test failed or nothing was tested:
+  #   no test label (mode none) + missing  => FAIL, naming the label to add.
+  #   a framework label (vllm / sglang)    => PASS with a ::warning:: and a
+  #     + missing                             job-summary line naming the
+  #                                           untested framework and its label.
+  # Before, the second case failed too. A PR scoped to one framework that
+  # touches shared files (.github/ is core) then showed a red X although every
+  # test it ran passed, the same X as a real failure (#169 run 48737401179,
+  # #168 run 48710573743). The untested framework is still named on every run;
+  # add its label (or xpu-test:all) to test it.
   xpu-status-check:
     runs-on: xpu-heterogeneous-ubuntu-latest
-    needs: [run]
+    needs: [run, pr-xpu, pr-xpu-sglang]
     if: always()
     steps:
-      - name: Check the XPU heterogeneous pipeline result
+      - name: Check the XPU heterogeneous pipeline, PR-XPU and PR-XPU SGLang results
         env:
-          RESULT: ${{ needs.run.result }}
+          RUN_RESULT: ${{ needs.run.result }}
+          PR_XPU_RESULT: ${{ needs.pr-xpu.result }}
           EVENT: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           TEST_MODE: ${{ needs.run.outputs.test_mode }}
           NEEDS_VLLM: ${{ needs.run.outputs.needs_vllm }}
           NEEDS_SGLANG: ${{ needs.run.outputs.needs_sglang }}
           MISSING_TESTS: ${{ needs.run.outputs.missing_tests }}
+          TESTS_VLLM: ${{ needs.run.outputs.tests_vllm }}
+          PR_XPU_SGLANG_RESULT: ${{ needs.pr-xpu-sglang.result }}
+          TESTS_SGLANG: ${{ needs.run.outputs.tests_sglang }}
         run: |
           echo "event: ${EVENT}"
-          echo "xpu-heterogeneous-run result: ${RESULT}"
+          echo "xpu-heterogeneous-run result: ${RUN_RESULT}"
+          echo "pr-xpu result: ${PR_XPU_RESULT} (vLLM half ran: ${TESTS_VLLM:-unset})"
+          echo "pr-xpu-sglang result: ${PR_XPU_SGLANG_RESULT} (SGLang half ran: ${TESTS_SGLANG:-unset})"
           echo "test mode: ${TEST_MODE:-unset}; changed files need vLLM: ${NEEDS_VLLM:-unset}, SGLang: ${NEEDS_SGLANG:-unset}; needed but not tested: ${MISSING_TESTS:-none}"
-          case "${RESULT}" in
+
+          # Both verdicts are always printed; the check fails if either fails.
+          FAILED=0
+          # Set in 1. when a framework label left a needed framework untested.
+          UNTESTED=""
+          UNTESTED_LABEL=""
+
+          # 1. The heterogeneous pipeline.
+          case "${RUN_RESULT}" in
             success)
               if [[ -n "${MISSING_TESTS}" ]]; then
                 add=""
@@ -259,10 +370,18 @@ jobs:
                   SGLang) add="xpu-test:sglang" ;;
                   *)      add="xpu-test:all" ;;
                 esac
-                echo "::error::The changed files need the ${MISSING_TESTS/,/ and } XPU heterogeneous tests, but this PR's labels did not run them. Add the label '${add}'."
-                exit 1
-              fi
-              if [[ "${TEST_MODE}" == "none" ]]; then
+                if [[ "${TEST_MODE}" == "none" || -z "${TEST_MODE}" ]]; then
+                  # No label: nothing tested this commit at all.
+                  echo "::error::The changed files need the ${MISSING_TESTS/,/ and } XPU heterogeneous tests, but this PR has no test label, so nothing ran. Add the label '${add}'."
+                  FAILED=1
+                else
+                  # A framework label: judge what it asked for; name the rest.
+                  echo "OK: XPU heterogeneous pipeline succeeded for the label's tests (mode ${TEST_MODE})"
+                  echo "::warning::Not tested: ${MISSING_TESTS/,/ and }. The changed files also need it, and this PR's label (mode ${TEST_MODE}) did not run it. Add the label '${add}' (or 'xpu-test:all') to test it."
+                  UNTESTED="${MISSING_TESTS/,/ and }"
+                  UNTESTED_LABEL="${add}"
+                fi
+              elif [[ "${TEST_MODE}" == "none" ]]; then
                 echo "OK: no test label, and the changed files need no XPU heterogeneous tests"
               else
                 echo "OK: XPU heterogeneous pipeline succeeded (mode ${TEST_MODE}), and it tested every framework the changed files need"
@@ -271,12 +390,69 @@ jobs:
             skipped)
               if [[ "${EVENT}" == "pull_request" ]]; then
                 echo "::error::The XPU heterogeneous pipeline did not run for this PR, so nothing has tested this commit. Head branch is in ${HEAD_REPO:-an unknown repository}, not ${GITHUB_REPOSITORY}, so the pipeline is not allowed to run it directly. It must be copied to a pull-request/N branch in ${GITHUB_REPOSITORY} first; that run reports against this same commit and will replace this failure."
-                exit 1
+                FAILED=1
+              else
+                echo "NOT APPLICABLE: ${EVENT} run with no pipeline to report on (no slash command, or the comment author is not an owner, member or collaborator). This result is filed against the default branch, not against any PR."
               fi
-              echo "NOT APPLICABLE: ${EVENT} run with no pipeline to report on (no slash command, or the comment author is not an owner, member or collaborator). This result is filed against the default branch, not against any PR."
               ;;
             *)
-              echo "::error::XPU heterogeneous pipeline ${RESULT}"
-              exit 1
+              echo "::error::XPU heterogeneous pipeline ${RUN_RESULT}"
+              FAILED=1
               ;;
           esac
+
+          # 2. PR-XPU. It runs exactly when the pipeline ran its vLLM half, so
+          # a skip is correct when that half did not run (no label, SGLang
+          # only, or the pipeline itself skipped -- judged above), and wrong
+          # when it did.
+          case "${PR_XPU_RESULT}" in
+            success)
+              echo "OK: PR-XPU (pr-xpu.yaml) succeeded"
+              ;;
+            skipped)
+              if [[ "${TESTS_VLLM}" == "true" ]]; then
+                echo "::error::PR-XPU (pr-xpu.yaml) was skipped although this run executed the vLLM tests"
+                FAILED=1
+              else
+                echo "NOT APPLICABLE: PR-XPU runs only when the vLLM tests run, and this run did not run them (test mode ${TEST_MODE:-unset})"
+              fi
+              ;;
+            *)
+              echo "::error::PR-XPU (pr-xpu.yaml) ${PR_XPU_RESULT}"
+              FAILED=1
+              ;;
+          esac
+
+          # 3. PR-XPU SGLang. Same rule as PR-XPU, for the SGLang half.
+          case "${PR_XPU_SGLANG_RESULT}" in
+            success)
+              echo "OK: PR-XPU SGLang (xpu-ci-k8s.yaml, framework sglang) succeeded"
+              ;;
+            skipped)
+              if [[ "${TESTS_SGLANG}" == "true" ]]; then
+                echo "::error::PR-XPU SGLang was skipped although this run executed the SGLang tests"
+                FAILED=1
+              else
+                echo "NOT APPLICABLE: PR-XPU SGLang runs only when the SGLang tests run, and this run did not run them (test mode ${TEST_MODE:-unset})"
+              fi
+              ;;
+            *)
+              echo "::error::PR-XPU SGLang (xpu-ci-k8s.yaml, framework sglang) ${PR_XPU_SGLANG_RESULT}"
+              FAILED=1
+              ;;
+          esac
+
+          # The untested framework goes on the run page too, after every
+          # verdict, so "passed" is only written when nothing above failed.
+          if [[ -n "${UNTESTED}" ]]; then
+            {
+              if [[ "${FAILED}" -eq 0 ]]; then
+                echo "### XPU status: passed for the label's tests (mode \`${TEST_MODE}\`)"
+              else
+                echo "### XPU status: FAILED (mode \`${TEST_MODE}\`), see the errors above"
+              fi
+              echo ""
+              echo "**Not tested: ${UNTESTED}.** The changed files also need it. Add the label \`${UNTESTED_LABEL}\` (or \`xpu-test:all\`) to test it."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${FAILED}"
