@@ -67,6 +67,17 @@ on:
         required: false
         type: string
         default: ''
+      num_prompts:
+        description: >-
+          Request count for the bench Job, rendered as CI_NUM_PROMPTS. Empty
+          keeps the test manifest's own NUM_PROMPTS. xpu-heterogeneous-run.yml
+          passes a smaller count on pre-merge runs for the long multimodal
+          tests (e-pd-2nodes, epd-3way-2node: bench requests;
+          omni-ar-dit-2nodes: timed image requests); only manifests that
+          read CI_NUM_PROMPTS use it.
+        required: false
+        type: string
+        default: ''
       expect_benchmark_result:
         description: 'Whether the bench Job emits vllm-bench results to validate (Successful/Failed requests). Set false for functional tests (e.g. omni-ar-dit-2nodes) where pass/fail is the bench Job exit code.'
         required: false
@@ -264,6 +275,7 @@ jobs:
           NVIDIA_NODE: ${{ inputs.nvidia_node }}
           MODEL: ${{ inputs.model }}
           TENSOR_PARALLEL: ${{ inputs.tensor_parallel }}
+          CI_NUM_PROMPTS: ${{ inputs.num_prompts }}
         run: |
           cd "$GITHUB_WORKSPACE/$REPO_NAME"
           RENDERED_MANIFEST="$LOCAL_LOG_DIR/deploy-test-rendered.yaml"
@@ -288,7 +300,8 @@ jobs:
           export NVIDIA_NODE="$NVIDIA_NODE"
           export MODEL="$MODEL"
           export TENSOR_PARALLEL="$TENSOR_PARALLEL"
-          envsubst '\${TEST_NAME} \${DOCKER_IMAGE_XPU} \${DOCKER_IMAGE_GPU} \${XPU_RESOURCE_TEMPLATE} \${NVIDIA_RESOURCE_TEMPLATE} \${XPU_NODE} \${NVIDIA_NODE} \${MODEL} \${TENSOR_PARALLEL}' < "$INPUT_TEST_YAML_PATH" | yq 'select(.kind != "Job")' | kubectl apply -f - -n "$NS"
+          export CI_NUM_PROMPTS="$CI_NUM_PROMPTS"
+          envsubst '\${TEST_NAME} \${DOCKER_IMAGE_XPU} \${DOCKER_IMAGE_GPU} \${XPU_RESOURCE_TEMPLATE} \${NVIDIA_RESOURCE_TEMPLATE} \${XPU_NODE} \${NVIDIA_NODE} \${MODEL} \${TENSOR_PARALLEL} \${CI_NUM_PROMPTS}' < "$INPUT_TEST_YAML_PATH" | yq 'select(.kind != "Job")' | kubectl apply -f - -n "$NS"
           EOF
 
           # Delete any existing DynamoGraphDeployment from previous runs (shouldn't exist with unique names)
@@ -305,7 +318,7 @@ jobs:
           echo "  Applied manifest: $APPLIED_MANIFEST"
 
           # Apply DynamoGraphDeployment only, skip Job (will be created after service pods are Ready)
-          envsubst '${TEST_NAME} ${DOCKER_IMAGE_XPU} ${DOCKER_IMAGE_GPU} ${XPU_RESOURCE_TEMPLATE} ${NVIDIA_RESOURCE_TEMPLATE} ${XPU_NODE} ${NVIDIA_NODE} ${MODEL} ${TENSOR_PARALLEL}' < "$INPUT_TEST_YAML_PATH" | tee "$RENDERED_MANIFEST" | \
+          envsubst '${TEST_NAME} ${DOCKER_IMAGE_XPU} ${DOCKER_IMAGE_GPU} ${XPU_RESOURCE_TEMPLATE} ${NVIDIA_RESOURCE_TEMPLATE} ${XPU_NODE} ${NVIDIA_NODE} ${MODEL} ${TENSOR_PARALLEL} ${CI_NUM_PROMPTS}' < "$INPUT_TEST_YAML_PATH" | tee "$RENDERED_MANIFEST" | \
             yq 'select(.kind != "Job")' | tee "$APPLIED_MANIFEST" | \
             kubectl apply -f - -n "$NS"
 
@@ -591,13 +604,14 @@ jobs:
           NVIDIA_NODE: ${{ inputs.nvidia_node }}
           MODEL: ${{ inputs.model }}
           TENSOR_PARALLEL: ${{ inputs.tensor_parallel }}
+          CI_NUM_PROMPTS: ${{ inputs.num_prompts }}
         run: |
           cd "$GITHUB_WORKSPACE/$REPO_NAME"
 
           echo "All service pods are Ready, deploying benchmark Job now..."
 
           # Apply only the Job
-          envsubst '${TEST_NAME} ${DOCKER_IMAGE_XPU} ${DOCKER_IMAGE_GPU} ${XPU_RESOURCE_TEMPLATE} ${NVIDIA_RESOURCE_TEMPLATE} ${XPU_NODE} ${NVIDIA_NODE} ${MODEL} ${TENSOR_PARALLEL}' < "$INPUT_TEST_YAML_PATH" | \
+          envsubst '${TEST_NAME} ${DOCKER_IMAGE_XPU} ${DOCKER_IMAGE_GPU} ${XPU_RESOURCE_TEMPLATE} ${NVIDIA_RESOURCE_TEMPLATE} ${XPU_NODE} ${NVIDIA_NODE} ${MODEL} ${TENSOR_PARALLEL} ${CI_NUM_PROMPTS}' < "$INPUT_TEST_YAML_PATH" | \
             yq 'select(.kind == "Job")' | \
             kubectl apply -f - -n "$NS"
 
@@ -679,7 +693,23 @@ jobs:
               # failed ... Error: Not Found" when the frontend 404s) while the
               # container still exits 0 and the pod reports phase=Succeeded.
               # Detect those crash markers explicitly and fail.
-              if echo "$LOGS" | grep -Eq 'Traceback \(most recent call last\)|Initial test run failed'; then
+              #
+              # Not a crash: vLLM's optional-module probe
+              # (vllm/utils/import_utils.py _has_module) logs "Module <x> was
+              # found but failed to import", then the caught traceback, ending
+              # in its exception line. vLLM 0.35 images without torchcodec
+              # print it at every `vllm bench` start (run 48690406358, px-dn:
+              # 100/100 OK, exit 0). Drop exactly that block before looking:
+              # the notice, its "Traceback" line, the indented frames and the
+              # one exception line that ends it. Any other line ends the skip,
+              # and any other traceback still fails.
+              CRASH_LOGS=$(printf '%s\n' "$LOGS" | awk '
+                /^Module .* was found but failed to import$/ { skip = 1; next }
+                skip && /^Traceback \(most recent call last\):$/ { next }
+                skip && /^[ \t]/ { next }
+                skip && /^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception)(:|$)/ { skip = 0; next }
+                { skip = 0; print }')
+              if printf '%s\n' "$CRASH_LOGS" | grep -Eq 'Traceback \(most recent call last\)|Initial test run failed'; then
                 echo "ERROR: Benchmark run crashed (traceback / 'Initial test run failed' found in logs)"
                 "$RUNNER_TEMP/dump-diagnostics.sh" bench-crashed || true
                 exit 1
