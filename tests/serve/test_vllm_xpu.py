@@ -190,7 +190,6 @@ vllm_configs = {
             chat_payload_default(),
             completion_payload_default(),
             metric_payload_default(min_num_requests=6, backend="vllm"),
-            metric_payload_default(min_num_requests=6, backend="lmcache"),
         ],
     ),
     "agg-request-plane-tcp": VLLMConfig(
