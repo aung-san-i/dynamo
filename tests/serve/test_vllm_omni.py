@@ -65,6 +65,7 @@ vllm_omni_configs = {
         script_args=["--model", "nvidia/Cosmos3-Edge", "--no-guardrails"],
         marks=[
             pytest.mark.gpu_1,
+            pytest.mark.xpu_1,
             pytest.mark.post_merge,
             pytest.mark.installs_extra_dependencies,
             pytest.mark.timeout(1200),
@@ -197,6 +198,7 @@ vllm_omni_configs = {
         ],
         marks=[
             pytest.mark.gpu_1,
+            pytest.mark.xpu_1,
             pytest.mark.post_merge,
             pytest.mark.timeout(1200),
             pytest.mark.installs_extra_dependencies,
@@ -334,10 +336,18 @@ vllm_omni_configs = {
     # Known flake (post-merge): URL check fails after 600s with "StageDiffusionProc
     # died during handshake (exit code 143)" — the diffusion child process is
     # SIGTERM'd before the handshake completes. Bumping the timeout will not fix this;
-    # needs investigation of why StageDiffusionProc is dying. On XPU, this
-    # currently manifests as `RuntimeError: level_zero backend failed with error:
-    # 20 (UR_RESULT_ERROR_DEVICE_LOST)`, so skip the XPU variant until the
-    # backend path is stabilized.
+    # needs investigation of why StageDiffusionProc is dying.
+    #
+    # The XPU variant was disabled in #11592 because it surfaced as
+    # `RuntimeError: level_zero backend failed with error: 20
+    # (UR_RESULT_ERROR_DEVICE_LOST)`. Note what was already true at that commit:
+    # the requested_vllm_kv_cache_bytes mark below was present, and
+    # agg_omni_video.sh has sourced gpu_utils.sh since #8916, so the worker was
+    # launched with "--kv-cache-memory-bytes 6473647000
+    # --gpu-memory-utilization 0.01" and lost the device anyway. The KV budget is
+    # therefore not the thing to tune here -- vLLM was already reserving almost
+    # none of the card. It is re-enabled with diffusion-side offload instead (see
+    # _XPU_EXTRA_ENV), which targets the pool a video model actually fills.
     "omni_t2v": VLLMOmniConfig(
         name="omni_t2v",
         directory=vllm_dir,
@@ -349,6 +359,7 @@ vllm_omni_configs = {
         ],
         marks=[
             pytest.mark.gpu_1,
+            pytest.mark.xpu_1,
             pytest.mark.post_merge,
             pytest.mark.timeout(1200),
             pytest.mark.profiled_vram_gib(16.8),  # actual profiled peak with kv-bytes
@@ -377,6 +388,52 @@ vllm_omni_configs = {
             ),
         ],
     ),
+}
+
+
+# Worker environment applied only when a config runs on XPU, keyed by config name.
+#
+# Keys set here take precedence over the requested_vllm_kv_cache_bytes mark: the
+# dict is merged into the launch env before _prepare_deployment() applies the mark
+# with setdefault() (tests/serve/common.py). So an entry naming
+# _PROFILE_OVERRIDE_VLLM_KV_CACHE_BYTES replaces the profiled budget on XPU rather
+# than adding to it -- do not do that without a measurement, since the profiler
+# chose those values with a deliberate 2x margin over the observed minimum.
+#
+# For the video configs the KV cache is the wrong pool to squeeze. #11592
+# disabled them for UR_RESULT_ERROR_DEVICE_LOST while the profiled cap and its
+# accompanying "--gpu-memory-utilization 0.01" were already in effect (see
+# omni_t2v above), and omni_cosmos3_edge_i2v declares a cap of literally 0 on the
+# grounds that diffusion allocates no KV cache at all. What those workers fill is
+# diffusion memory, so that is what gets traded here.
+#
+# DYN_OMNI_* are vLLM-Omni's own diffusion knobs; every memory flag in
+# components/src/dynamo/vllm/omni/args.py declares an env_var, so these reach the
+# worker without touching a launch script. That matters because the omni scripts
+# differ: agg_omni_video.sh and agg_omni_audio.sh source gpu_utils.sh, while
+# agg_omni_i2v.sh and agg_omni_cosmos3.sh deliberately do not -- the latter says
+# outright that Cosmos uses diffusion memory rather than the KV-cache budget.
+# Going through env also leaves CUDA untouched, since this dict is only consulted
+# when detect_target_device() == "xpu".
+#
+# Offload trades speed for memory. If a config starts failing on the 600s
+# VideoGenerationPayload deadline rather than on memory, drop its entry here
+# before touching the 1200s pytest timeout.
+_XPU_EXTRA_ENV: dict[str, dict[str, str]] = {
+    "omni_audio": {"_PROFILE_OVERRIDE_VLLM_KV_CACHE_BYTES": "536870912"},  # 512 MiB
+    # Wan2.1-T2V-1.3B, profiled at 16.8 GiB peak on CUDA. Its script_args already
+    # carry --vae-use-slicing/--vae-use-tiling/--enforce-eager but, unlike omni_i2v,
+    # not CPU offload -- so that is the one unused lever. The profiled KV cap on the
+    # mark is left to stand.
+    "omni_t2v": {"DYN_OMNI_ENABLE_CPU_OFFLOAD": "1"},
+    # Wan2.2-TI2V-5B is the largest video model here and has no VRAM profile on any
+    # device, so it gets the stronger knob: layerwise DiT offload stacks with the
+    # --enable-cpu-offload already in its script_args.
+    "omni_i2v": {"DYN_OMNI_ENABLE_LAYERWISE_OFFLOAD": "1"},
+    # omni_cosmos3_edge_i2v has no entry on purpose: at 12.0 GiB profiled (GH200
+    # peak 10.2 GiB) it is the smallest of the three and should fit without trading
+    # throughput for memory. If it does drop the device, add
+    # {"DYN_OMNI_ENABLE_CPU_OFFLOAD": "1"} here first.
 }
 
 
@@ -411,11 +468,9 @@ def test_omni_serve_deployment(
     config = dataclasses.replace(
         vllm_omni_config_test, frontend_port=dynamo_dynamic_ports.frontend_port
     )
-    extra_env = (
-        {"_PROFILE_OVERRIDE_VLLM_KV_CACHE_BYTES": "536870912"}
-        if config.name == "omni_audio" and detect_target_device() == "xpu"
-        else None
-    )
+    extra_env = None
+    if detect_target_device() == "xpu" and config.name in _XPU_EXTRA_ENV:
+        extra_env = dict(_XPU_EXTRA_ENV[config.name])
     if config.name == "omni_audio_flashinfer":
         extra_env = {
             "DYN_OMNI_STAGE_CONFIGS_PATH": _write_flashinfer_qwen3_tts_stage_config(
