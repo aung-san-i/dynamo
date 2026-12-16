@@ -49,6 +49,8 @@ vllm_dir = os.environ.get("VLLM_DIR") or os.path.join(
     WORKSPACE_DIR, "examples/backends/vllm"
 )
 
+_NOT_XPU = detect_target_device() != "xpu"
+
 
 @dataclass
 class VLLMOmniConfig(EngineConfig):
@@ -299,12 +301,11 @@ vllm_omni_configs = {
             # --kv-cache-memory-bytes nor --gpu-memory-utilization can cap the
             # footprint from the CLI. Both VRAM markers are therefore omitted:
             # the H200 number is card-relative, not a portable requirement.
-            # Re-enable once per-stage memory overrides are plumbed through
-            # omni's _build_omni_kwargs, then re-profile on a 24 GiB card.
-            pytest.mark.skip(
+            pytest.mark.skipif(
+                _NOT_XPU,
                 reason="Audex peaked at 117.6 GiB on 1x H200; the shipped stage "
                 "config sizes stages as a fraction of total device memory and "
-                "the worker cannot cap it, so it exceeds CI capacity (24GB)"
+                "the worker cannot cap it, so it exceeds CI capacity (24GB)",
             ),
         ],
         model="nvidia/Nemotron-Labs-Audex-2B",
