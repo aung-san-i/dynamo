@@ -305,7 +305,7 @@ vllm_omni_configs = {
                 _NOT_XPU,
                 reason="Audex peaked at 117.6 GiB on 1x H200; the shipped stage "
                 "config sizes stages as a fraction of total device memory and "
-                "the worker cannot cap it, so it exceeds CI capacity (24GB)",
+                "the worker cannot cap it, so it exceeds CI capacity (24GB)"
             ),
         ],
         model="nvidia/Nemotron-Labs-Audex-2B",
