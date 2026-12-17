@@ -1,0 +1,120 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: PR-XPU-Heterogeneous-Label
+
+# ============================================================================
+# Re-runs PR-XPU-Heterogeneous when a TEST label changes.
+# ============================================================================
+# The test labels pick what a PR run tests (xpu-heterogeneous-run.yml, table
+# above guard):
+#   no label           nothing
+#   `xpu-test:vllm`    the vLLM jobs only
+#   `xpu-test:sglang`  the SGLang jobs only
+#   `xpu-test:all`     vLLM and SGLang (same as both labels above)
+#
+# Adding or removing one of them has to re-decide the PR's verdict. That is
+# done here, not with `labeled` / `unlabeled` on pr-xpu-heterogeneous.yaml:
+# there, EVERY label change would start a run, and that run's xpu-status-check
+# would replace the verdict already on the head commit, even for a
+# `documentation` label.
+#
+# What this does, for the three xpu-test:* labels only:
+#   1. Find the newest PR-XPU-Heterogeneous run for the PR's head commit
+#      (event pull_request, or push for a fork PR's pull-request/N copy).
+#   2. Queued, not started: nothing to do. Its guard job reads the labels
+#      from the API when it starts, so it already sees this change.
+#   3. In progress: cancel it, wait for it to finish (its always() cleanup jobs
+#      included), then re-run it.
+#   4. Finished: re-run it.
+# A re-run keeps the same head commit and the same xpu-status-check context,
+# and its guard re-reads the labels from the API.
+#
+# pull_request_target, not pull_request: a fork PR's token cannot get
+# `actions: write`. Safe here because nothing checks out or runs PR code; the
+# job only calls the Actions API.
+#
+# No hardware is touched, so this does NOT join the xpu-heterog-hardware
+# concurrency group. The re-run it starts does, as every PR run does. Its own
+# group is per PR, and a newer label change cancels an older one still waiting.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [labeled, unlabeled]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: xpu-heterog-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rerun:
+    name: Re-run XPU heterog for the new labels
+    if: >-
+      github.event.label.name == 'xpu-test:vllm' ||
+      github.event.label.name == 'xpu-test:sglang' ||
+      github.event.label.name == 'xpu-test:all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Re-run the PR's latest XPU heterog run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          WORKFLOW=pr-xpu-heterogeneous.yaml
+          echo "PR #${PR_NUMBER}: label '${LABEL}' ${ACTION}; head ${HEAD_SHA}"
+
+          # Newest first. issue_comment runs carry main's tip as head_sha, so
+          # the filter below only ever finds this PR's own runs.
+          run_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs?head_sha=${HEAD_SHA}&per_page=20" \
+            --jq '[.workflow_runs[] | select(.event == "pull_request" or .event == "push")] | first // empty')
+          if [[ -z "${run_json}" ]]; then
+            echo "::warning::No ${WORKFLOW} run found for ${HEAD_SHA}; nothing to re-run. Push a commit or close and reopen the PR to start one."
+            exit 0
+          fi
+          run_id=$(jq -r '.id' <<< "${run_json}")
+          status=$(jq -r '.status' <<< "${run_json}")
+          echo "Latest run: ${run_id} (${status}) $(jq -r '.html_url' <<< "${run_json}")"
+
+          case "${status}" in
+            queued|pending|waiting|requested)
+              echo "Run ${run_id} has not started; its guard job will read the new labels when it does."
+              exit 0
+              ;;
+            in_progress)
+              echo "Cancelling run ${run_id} so it restarts with the new labels"
+              gh run cancel "${run_id}" --repo "${GITHUB_REPOSITORY}"
+              # The cancelled run still finishes its always() jobs (image
+              # cleanup, the status check) before GitHub accepts a re-run.
+              for _ in $(seq 1 80); do
+                status=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '.status')
+                [[ "${status}" == "completed" ]] && break
+                sleep 30
+              done
+              if [[ "${status}" != "completed" ]]; then
+                echo "::error::Run ${run_id} did not finish within 40 minutes of the cancel; re-run it by hand once it does."
+                exit 1
+              fi
+              ;;
+            completed) ;;
+            *)
+              echo "::error::Unexpected status '${status}' for run ${run_id}"
+              exit 1
+              ;;
+          esac
+
+          gh run rerun "${run_id}" --repo "${GITHUB_REPOSITORY}"
+          echo "Re-run started: run ${run_id}"
+          {
+            echo "### 🏷️ XPU heterog re-run"
+            echo "Label \`${LABEL}\` ${ACTION} on PR #${PR_NUMBER}: re-ran [run ${run_id}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${run_id})."
+          } >> "$GITHUB_STEP_SUMMARY"
