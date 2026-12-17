@@ -1,0 +1,116 @@
+# Posts a Microsoft Teams alert when one of the scheduled fork-maintenance
+# workflows fails, times out, or cannot start.
+#
+# How it works: GitHub fires `workflow_run` after each watched workflow
+# completes. This job runs only when that run did NOT succeed, lists the run's
+# failed jobs, and posts an Adaptive Card to the Teams channel behind the
+# TEAMS_WEBHOOK_URL secret.
+#
+# Requirements:
+#   * TEAMS_WEBHOOK_URL repo secret = a Teams *Workflows* (Power Automate) URL
+#     from "Post to a channel when a webhook request is received". The old
+#     Office 365 Incoming Webhook connectors are retired: they answer HTTP 200
+#     and deliver nothing. A Workflows URL answers HTTP 202 (queued).
+#   * This file must be on the default branch (main). `workflow_run` only
+#     triggers from the default branch's copy of the workflow.
+#   * Names under `workflows:` must match each watched file's `name:` exactly.
+name: Notify-Teams-On-Failure
+
+on:
+  workflow_run:
+    workflows:
+      - "Sync fork with upstream"     # sync-upstream.yaml
+      - "Upstream XPU monitor"        # upstream-xpu-monitor.yaml
+      - "Upstream-Release-Watch"      # upstream-release-watch.yaml
+      - "XPU-Base-Image-Watch"        # xpu-base-image-watch.yaml
+    types: [completed]
+
+permissions:
+  actions: read   # list the failed run's jobs
+
+jobs:
+  notify-teams:
+    name: Notify Teams
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'timed_out' ||
+      github.event.workflow_run.conclusion == 'startup_failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post failure card to Teams
+        env:
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_NAME: ${{ github.event.workflow_run.name }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TEAMS_WEBHOOK_URL}" ]; then
+            echo "::error::Repo secret TEAMS_WEBHOOK_URL is not set; cannot post the Teams alert."
+            exit 1
+          fi
+
+          # Failed jobs of the watched run, one "name<TAB>url" per line.
+          failed_jobs="$(gh api --paginate \
+            "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | [.name, .html_url] | @tsv' \
+            || true)"
+
+          card="$(jq -n \
+            --arg name "${RUN_NAME}" \
+            --arg url "${RUN_URL}" \
+            --arg num "${RUN_NUMBER}" \
+            --arg concl "${CONCLUSION}" \
+            --arg event "${RUN_EVENT}" \
+            --arg branch "${HEAD_BRANCH}" \
+            --arg sha "${HEAD_SHA:0:12}" \
+            --arg repo "${REPO}" \
+            --arg jobs "${failed_jobs}" '
+            ($jobs | split("\n") | map(select(length > 0) | split("\t"))) as $j
+            | {
+                type: "message",
+                attachments: [{
+                  contentType: "application/vnd.microsoft.card.adaptive",
+                  content: {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    type: "AdaptiveCard",
+                    version: "1.4",
+                    msteams: { width: "Full" },
+                    body: ([
+                      { type: "TextBlock", size: "Large", weight: "Bolder", color: "Attention", wrap: true,
+                        text: "❌ \($name) #\($num): \($concl)" },
+                      { type: "FactSet", facts: [
+                          { title: "Repo",    value: $repo },
+                          { title: "Branch",  value: $branch },
+                          { title: "Commit",  value: $sha },
+                          { title: "Trigger", value: $event }
+                      ] }
+                    ] + (if ($j | length) > 0 then
+                      [ { type: "TextBlock", weight: "Bolder", wrap: true, text: "Failed jobs" } ]
+                      + ($j | map({ type: "TextBlock", wrap: true, spacing: "None",
+                                    text: "- [\(.[0])](\(.[1]))" }))
+                    else [] end)),
+                    actions: [ { type: "Action.OpenUrl", title: "Open run", url: $url } ]
+                  }
+                }]
+              }')"
+
+          http_code="$(curl -sS -o /tmp/teams_resp.txt -w '%{http_code}' \
+            -H 'Content-Type: application/json' \
+            --data "${card}" \
+            "${TEAMS_WEBHOOK_URL}")"
+          echo "Teams responded HTTP ${http_code}"
+          case "${http_code}" in
+            200|202) ;;
+            *) echo "::error::Teams post failed (HTTP ${http_code})"; cat /tmp/teams_resp.txt; exit 1 ;;
+          esac
