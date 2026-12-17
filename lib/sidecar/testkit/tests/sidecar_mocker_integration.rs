@@ -1414,6 +1414,34 @@ async fn sglang_stalled_server_info_does_not_hold_up_startup() {
     }
 }
 
+/// The HTTP peer reports `language_only: false`, as an engine without the
+/// encoder handoff does.
+#[tokio::test]
+async fn sglang_route_to_encoder_refuses_an_engine_that_is_not_language_only() {
+    bounded("route-to-encoder startup refusal", async {
+        let mut fixture =
+            sglang_fixture::Fixture::start_http(Controller::default(), FixtureConfig::default())
+                .await;
+        let endpoint =
+            dynamo_backend_common::transport::GrpcEndpoint::parse(&fixture.endpoint(), "test")
+                .unwrap();
+        let mut options = dynamo_sglang::SglangEngineOptions::new(endpoint);
+        options.worker.route_to_encoder = true;
+        let (engine, _) = dynamo_sglang::SglangEngine::connect(options).await.unwrap();
+        let error = engine.start(0).await.unwrap_err();
+        assert_eq!(
+            error.error_type(),
+            ErrorType::Backend(BackendError::InvalidArgument)
+        );
+        assert!(
+            error.to_string().contains("--route-to-encoder requires"),
+            "{error}"
+        );
+        finish(&mut fixture, &engine).await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn sglang_http_cancellation_and_drop_abort_only_the_target() {
     bounded("HTTP cancellation phases and recovery", async {
@@ -1504,6 +1532,7 @@ async fn sglang_http_cancellation_and_drop_abort_only_the_target() {
 async fn vllm_generation_controls_preserve_values_over_grpc() {
     bounded("vLLM engine generation controls", async {
         use dynamo_vllm::proto as pb;
+        use pb::engine_reasoning_gate::ChatTemplateKwargsEncoding::ChatTemplateKwargs;
         use serde_json::json;
         let controller = Controller::<vllm_fixture::Adapter>::default();
         let mut fixture =
@@ -1564,13 +1593,17 @@ async fn vllm_generation_controls_preserve_values_over_grpc() {
             terminal(outputs, &handle.tokens(), 3, FinishReason::Length);
             let wire = handle.native_request().expect("native request");
             match control {
-                "reasoning_parser_kwargs" => assert_eq!(
-                    wire.engine_reasoning_gate
-                        .as_ref().unwrap()
-                        .chat_template_kwargs.as_ref().unwrap()
-                        .fields["enable_thinking"].kind,
-                    Some(prost_types_v14::value::Kind::BoolValue(false)),
-                ),
+                "reasoning_parser_kwargs" => {
+                    let gate = wire.engine_reasoning_gate.as_ref().unwrap();
+                    let Some(ChatTemplateKwargs(kwargs)) = &gate.chat_template_kwargs_encoding
+                    else {
+                        panic!("missing chat_template_kwargs");
+                    };
+                    assert_eq!(
+                        kwargs.fields["enable_thinking"].kind,
+                        Some(prost_types_v14::value::Kind::BoolValue(false)),
+                    );
+                }
                 "reasoning_ended" => assert_eq!(
                     wire.engine_reasoning_gate.as_ref().unwrap().reasoning_ended,
                     Some(false)
