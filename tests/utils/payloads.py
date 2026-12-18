@@ -3653,9 +3653,13 @@ class LMCacheMPServerMetricsPayload(MetricsPayload):
     """
 
     lmcache_http_port: int = 8080
-    # A store proves KV data went through LMCacheMPConnector.
+    # Chunks written to L1 and a finished GPU->CPU store prove KV data went
+    # through LMCacheMPConnector.
     required_counters: list[str] = field(
-        default_factory=lambda: ["lmcache_mp_l1_write_chunks_total"]
+        default_factory=lambda: [
+            "lmcache_mp_l1_write_chunks_total",
+            "lmcache_mp_num_finished_stores_total",
+        ]
     )
     # Logged only: a repeated prompt can be served by vLLM's own prefix cache,
     # so LMCache may store without ever retrieving.
@@ -3665,7 +3669,6 @@ class LMCacheMPServerMetricsPayload(MetricsPayload):
             "lmcache_mp_lookup_requested_tokens_total",
             "lmcache_mp_lookup_hit_tokens_total",
             "lmcache_mp_num_chunks_loaded_total",
-            "lmcache_mp_num_finished_stores_total",
             "lmcache_mp_num_finished_retrieves_total",
         ]
     )
@@ -3696,7 +3699,7 @@ class LMCacheMPServerMetricsPayload(MetricsPayload):
             value = sum_metric_samples(content, name)
             if value <= 0:
                 raise AssertionError(
-                    f"{name} = {value}: the lmcache server stored no KV chunks. "
+                    f"{name} = {value}: the lmcache server stored no KV data. "
                     f"lmcache_mp_* samples: {samples}"
                 )
             logger.info("SUCCESS: %s = %s", name, value)
