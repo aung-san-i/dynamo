@@ -85,8 +85,8 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != "sglang.srt.hf_transformers":
         raise
-    # SGLang 0.5.11 to 0.5.23 (current CUDA and XPU pins).
-    # Remove once both pins are newer.
+    # Fallback for SGLang 0.5.23 and older. Remove when min supported version
+    # is 1.0.0+.
     from sglang.srt.utils.hf_transformers import get_tokenizer
 
 
