@@ -1731,7 +1731,8 @@ jobs:
   #                       Keep its test_name at 19 chars or fewer (oneCCL
   #                       hostname limit; see the manifest header).
   # lmcache-agg, mooncake-store-agg and px-dx-mooncake are skipped for now (see
-  # the note in the matrix); the XPU image builds LMCache and Mooncake for them.
+  # the note in the matrix): the lmsysorg/sglang XPU base image ships neither
+  # LMCache nor Mooncake Store.
   #
   # pr_num_prompts: the same PRE-MERGE request count as the vLLM matrix above
   # ('' = the manifest's own count). Nightly and post-merge keep the full
@@ -1813,8 +1814,8 @@ jobs:
           # Skipped for now (PR #123, 2026-11-20): sglang-px-dx-mooncake,
           # sglang-lmcache-agg and sglang-mooncake-store-agg. Their manifests
           # stay in tests/sglang/ (px-dx-mooncake.yaml, lmcache_agg.yaml,
-          # mooncake_store_agg.yaml) and the XPU image still carries LMCache and
-          # Mooncake; re-add the three legs here to run them again:
+          # mooncake_store_agg.yaml). Re-add the three legs here once the
+          # lmsysorg/sglang XPU base image ships LMCache and Mooncake Store:
           #   sglang-px-dx-mooncake      onexpu-rdma-vf-kueue, bench + post-run check
           #   sglang-lmcache-agg         onexpu-rdma-kueue, post-run check only
           #   sglang-mooncake-store-agg  onexpu-rdma-kueue, post-run check only
