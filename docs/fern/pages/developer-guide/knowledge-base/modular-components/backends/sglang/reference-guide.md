@@ -183,10 +183,6 @@ With an empty `tags` list, release and resume cover the weights, the KV cache, a
 Call the routes in this order:
 
 1. **Pause generation** with `{"mode": "retract"}`. Running requests return to SGLang's waiting queue, and the worker leaves discovery so the router stops sending it new requests. Do not use `in_place`: SGLang releases memory only when no request is running. Releasing memory with running requests fails [SGLang's idle assertion](https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/managers/scheduler_components/weight_updater.py#L337-L341) and can terminate the scheduler. Restart the worker if this happens.
-
-   > [!NOTE]
-   > The XPU image pins SGLang 0.5.19, which also needs an empty waiting queue before release. On XPU, pause with `{"mode": "abort"}`. This aborts all in-flight requests.
-
 2. **Release memory.** `release_memory_occupation` frees GPU memory. The worker stays out of discovery.
 3. **Resume memory.** `resume_memory_occupation` restores GPU memory. The worker stays out of discovery. Send resume only once after each release. With GMS, a second resume crashes the scheduler; see [Known Issues](../../../../../reference/general/releases/known-issues.mdx).
 4. **Continue generation.** `continue_generation` resumes SGLang and registers the worker in discovery again.

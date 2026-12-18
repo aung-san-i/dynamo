@@ -39,11 +39,13 @@ ENV PATH=/usr/local/bin/etcd:$PATH
 # base-image OS packages up to the current patch releases. --only-upgrade skips
 # anything not already installed while keeping both operations in one layer.
 # libjemalloc2 lets CPython and C code opt into jemalloc via
-# LD_PRELOAD; it is not preloaded by default.
+# LD_PRELOAD; it is not preloaded by default. jq: the XPU heterog/smoke bench
+# Jobs parse the frontend's /health with it (the vLLM runtime image has it too).
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         libturbojpeg \
-        libjemalloc2 && \
+        libjemalloc2 \
+        jq && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --only-upgrade \
         apt \
         apt-utils \
@@ -89,11 +91,12 @@ RUN apt-get update && \
 {% else %}
 # Install the TurboJPEG runtime used by frontend JPEG decoding.
 # libjemalloc2 lets CPython and C code opt into jemalloc via
-# LD_PRELOAD; it is not preloaded by default.
+# LD_PRELOAD; it is not preloaded by default. jq: see the cuda branch above.
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         libturbojpeg \
-        libjemalloc2 && \
+        libjemalloc2 \
+        jq && \
     rm -rf /var/lib/apt/lists/* && \
     ldconfig && \
     ldconfig -p | grep -q 'libturbojpeg.so.0'
@@ -540,6 +543,19 @@ RUN set -eux; \
 {% set aisim_python = "python3" %}
 {% set aisim_installer = "python3 -m pip install" if device == "xpu" else "python3 -m pip install --break-system-packages" %}
 {% include "templates/aisim_install.Dockerfile" %}
+{% endif %}
+
+{% if device == "xpu" and target not in ("dev", "local-dev") %}
+# sglang#43299 (XPU disaggregated prefill uses device_module.Event instead of
+# torch.cuda.Event) is in the v1.0.0 base, so its patch is gone. This guard
+# fails the build if a base without it ever comes back: a CUDA-only event or
+# stream call in disaggregation/prefill.py kills the XPU prefill scheduler on
+# the first prefix-cache hit.
+RUN SITE="$(python3 -c 'import os, sglang; print(os.path.dirname(os.path.dirname(sglang.__file__)))')" && \
+    if grep -n -E 'torch\.cuda\.(Event|current_stream)\(' "$SITE/sglang/srt/disaggregation/prefill.py"; then \
+        echo "ERROR: CUDA-only event/stream calls in disaggregation/prefill.py (sglang#43299 missing)"; exit 1; \
+    fi && \
+    echo "sglang#43299 present in the base"
 {% endif %}
 
 USER dynamo

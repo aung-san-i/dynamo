@@ -4,7 +4,6 @@
 """Unit tests for SGLang multimodal embedding cache behavior."""
 
 import asyncio
-import importlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -95,8 +94,20 @@ def cache_handler(monkeypatch) -> MultimodalEncodeWorkerHandler:
             }
             self.video_processor = SimpleNamespace(temporal_patch_size=2)
 
-        async def _encode(self, mm_items, modality):
-            return await self.encode_mock(mm_items, modality)
+        async def _prepare_encode_context(
+            self, requests, modality, use_global_cache=False
+        ):
+            grid_thw, embeddings, aux_data = await self.encode_mock(
+                requests[0]["mm_items"], modality
+            )
+            return SimpleNamespace(
+                preprocess_result=SimpleNamespace(grid_thw=grid_thw),
+                aux_data=aux_data,
+                embeddings=embeddings,
+            )
+
+        async def _compute_embedding(self, encode_context, keep_on_gpu=False):
+            return encode_context.embeddings
 
     handler = MultimodalEncodeWorkerHandler.__new__(MultimodalEncodeWorkerHandler)
 
@@ -1059,20 +1070,15 @@ def test_load_video_passthrough_patches_the_encoder_binding() -> None:
     """The passthrough must reach the binding the encoder actually calls.
 
     Regression: an earlier revision patched base_processor and sglang.srt.utils
-    but not encode_server, which does its own ``from sglang.srt.utils import
-    load_video``. Every unit test passed -- they stubbed the decoder factory, so
+    but not the encoder preprocessor, which does its own
+    ``from sglang.srt.utils import load_video``. Every unit test passed -- they stubbed the decoder factory, so
     load_video was never reached -- while the deployed encode worker rejected
     each video request with "Unsupported video input type" and returned 400.
     """
-    try:
-        encoder_preprocessor = importlib.import_module(
-            "sglang.srt.disaggregation.encoder.preprocessor"
-        )
-    except ImportError:
-        encoder_preprocessor = pytest.importorskip(
-            "sglang.srt.disaggregation.encode_server",
-            reason="SGLang required to verify the patch target",
-        )
+    encoder_preprocessor = pytest.importorskip(
+        "sglang.srt.disaggregation.encoder.preprocessor",
+        reason="SGLang required to verify the patch target",
+    )
     from sglang.srt.utils.video_decoder import VideoDecoderWrapper
 
     _install_load_video_passthrough()

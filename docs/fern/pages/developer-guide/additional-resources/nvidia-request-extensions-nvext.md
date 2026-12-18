@@ -104,8 +104,6 @@ diffusion, and storage extensions do not provide this cache salt isolation guara
 
 Before sending salted requests to SGLang, update all Dynamo SGLang workers and router KV-event
 consumers to a build with this support. Unsalted requests continue to work during the upgrade.
-The pinned XPU image with SGLang 0.5.11 supports unsalted requests only; salted requests
-produce an unsupported-feature error.
 Native SGLang `/generate` accepts its top-level `cache_salt` body field as a string; it does not
 use `x-tenant-id`. An empty string is treated as absent.
 

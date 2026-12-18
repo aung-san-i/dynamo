@@ -45,6 +45,31 @@ pytestmark = [
 ]
 
 
+def _encode_context(grid_thw, embeddings, aux_data):
+    """Stand in for the context SGLang's MMEncoder._prepare_encode_context returns."""
+    return SimpleNamespace(
+        preprocess_result=SimpleNamespace(grid_thw=grid_thw),
+        aux_data=aux_data,
+        embeddings=embeddings,
+    )
+
+
+def _encoder_from_mock(encode_mock):
+    """Fake MMEncoder whose encode results and calls go through ``encode_mock``."""
+
+    async def prepare(requests, modality, use_global_cache=False):
+        return _encode_context(*await encode_mock(requests[0]["mm_items"], modality))
+
+    async def compute(encode_context, keep_on_gpu=False):
+        return encode_context.embeddings
+
+    return SimpleNamespace(
+        encode_mock=encode_mock,
+        _prepare_encode_context=prepare,
+        _compute_embedding=compute,
+    )
+
+
 def _make_config(
     *,
     frontend_decoding: bool = False,
@@ -172,8 +197,8 @@ async def test_encode_worker_caches_frontend_decoded_image(caplog):
     handler._image_loader = SimpleNamespace(
         load_image_batch=AsyncMock(return_value=[decoded_image])
     )
-    handler.encoder = SimpleNamespace(
-        _encode=AsyncMock(
+    handler.encoder = _encoder_from_mock(
+        AsyncMock(
             return_value=(
                 torch.tensor([1, 2, 2]),
                 torch.arange(12, dtype=torch.float32).reshape(4, 3),
@@ -232,7 +257,9 @@ async def test_encode_worker_caches_frontend_decoded_image(caplog):
     handler._image_loader.load_image_batch.assert_awaited_once_with(
         [{"Decoded": decoded_metadata}]
     )
-    handler.encoder._encode.assert_awaited_once_with([decoded_image], Modality.IMAGE)
+    handler.encoder.encode_mock.assert_awaited_once_with(
+        [decoded_image], Modality.IMAGE
+    )
     assert handler._embedding_cache.get(content_hash) is not None
     assert "bypass the Dynamo embedding cache" not in caplog.text
 
@@ -366,6 +393,16 @@ async def test_encode_worker_releases_decoded_image_before_streaming():
                 torch.arange(12, dtype=torch.float32).reshape(4, 3),
                 None,
             )
+
+        async def _prepare_encode_context(
+            self, requests, modality, use_global_cache=False
+        ):
+            return _encode_context(
+                *await self._encode(requests[0]["mm_items"], modality)
+            )
+
+        async def _compute_embedding(self, encode_context, keep_on_gpu=False):
+            return encode_context.embeddings
 
     transfer_future = asyncio.get_running_loop().create_future()
     transfer_future.set_result(None)

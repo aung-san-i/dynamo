@@ -841,14 +841,9 @@ async def test_nvdec_video_metadata_shim_stamps_valid_metadata():
     the ndarray carries a valid dict instead (validated end-to-end on gpu-ts
     against the real MMEncoder pipeline: before FAIL -> after PASS).
     """
-    try:
-        encoder_preprocessor = importlib.import_module(
-            "sglang.srt.disaggregation.encoder.preprocessor"
-        )
-    except ImportError:
-        encoder_preprocessor = pytest.importorskip(
-            "sglang.srt.disaggregation.encode_server"
-        )
+    encoder_preprocessor = pytest.importorskip(
+        "sglang.srt.disaggregation.encoder.preprocessor"
+    )
     saved = encoder_preprocessor.preprocess_video
     try:
         _install_nvdec_video_metadata_shim()
