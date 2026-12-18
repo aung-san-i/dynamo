@@ -3644,31 +3644,6 @@ class VLLMMetricsPayload(MetricsPayload):
 
 
 @dataclass
-class LMCacheMetricsPayload(MetricsPayload):
-    """Metrics validation for lmcache"""
-
-    def _get_backend_specific_checks(self) -> list[MetricCheck]:
-        """lmcache-specific metric checks"""
-        return [
-            MetricCheck(
-                # Check: Minimum count of unique lmcache:* metrics
-                name="lmcache:*",
-                pattern=lambda name: r"^lmcache:\w+",
-                validator=lambda value: (
-                    len(set(value)) >= 26
-                ),  # 80% of typical ~33 lmcache metrics (excluding _bucket) as of 2026-02-05 (but will grow)
-                error_msg=lambda name, value: (
-                    f"Expected at least 26 unique lmcache:* metrics, but found only {len(set(value))}"
-                ),
-                success_msg=lambda name, value: (
-                    f"SUCCESS: Found {len(set(value))} lmcache:* metrics (minimum required: 26)"
-                ),
-                multiline=True,
-            )
-        ]
-
-
-@dataclass
 class LMCacheMPServerMetricsPayload(MetricsPayload):
     """Check that the out-of-process ``lmcache server`` stored KV chunks.
 

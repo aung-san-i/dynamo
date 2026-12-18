@@ -30,7 +30,6 @@ from tests.utils.payloads import (
     ImageTokenMetricsPayload,
     KvEventMetricsPayload,
     KvRoutingPayload,
-    LMCacheMetricsPayload,
     LMCacheMPServerMetricsPayload,
     LoraTestChatPayload,
     MetricsPayload,
@@ -373,7 +372,7 @@ def metric_payload_default(
         min_num_requests: Minimum number of requests expected in metrics
         repeat_count: Number of times to repeat the request
         expected_log: Expected log messages
-        backend: Backend type ('vllm', 'sglang', 'trtllm', 'lmcache')
+        backend: Backend type ('vllm', 'sglang', 'trtllm')
         port: Port to use for metrics endpoint
         check_lifecycle_gauges: Assert the unified-only lifecycle gauges
             (``cleanup_time_seconds``, ``drain_time_seconds``,
@@ -400,8 +399,6 @@ def metric_payload_default(
         return SGLangMetricsPayload(**common_args)
     elif backend == "trtllm":
         return TRTLLMMetricsPayload(**common_args)
-    elif backend == "lmcache":
-        return LMCacheMetricsPayload(**common_args)
     else:
         # Default to base MetricsPayload for unknown backends
         return MetricsPayload(**common_args)
