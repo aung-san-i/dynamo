@@ -31,6 +31,7 @@ from tests.utils.payloads import (
     KvEventMetricsPayload,
     KvRoutingPayload,
     LMCacheMetricsPayload,
+    LMCacheMPServerMetricsPayload,
     LoraTestChatPayload,
     MetricsPayload,
     PoolingPayload,
@@ -404,6 +405,33 @@ def metric_payload_default(
     else:
         # Default to base MetricsPayload for unknown backends
         return MetricsPayload(**common_args)
+
+
+# Three copies of LONG_PROMPT_FOR_CACHING (~196 tokens each): more than two
+# whole 256-token LMCache chunks (LMCache's default chunk_size).
+LMCACHE_CHUNKS_PROMPT = " ".join([LONG_PROMPT_FOR_CACHING] * 3)
+
+
+def lmcache_mp_chunks_chat_payload(repeat_count: int = 2) -> ChatPayload:
+    """Send LMCACHE_CHUNKS_PROMPT so the lmcache server has whole chunks to store."""
+    return chat_payload(
+        LMCACHE_CHUNKS_PROMPT,
+        repeat_count=repeat_count,
+        max_tokens=64,
+        temperature=0.0,
+        extra_body={"chat_template_args": {"enable_thinking": False}},
+        expected_response=["Aeloria", "Eldoria", "explorer", "character", "city"],
+    )
+
+
+def lmcache_mp_server_metrics_payload() -> LMCacheMPServerMetricsPayload:
+    """Check the lmcache server's own counters (port from LMCACHE_HTTP_PORT)."""
+    return LMCacheMPServerMetricsPayload(
+        body={},
+        repeat_count=1,
+        expected_log=[],
+        expected_response=[],
+    )
 
 
 def image_token_metrics_payload(
