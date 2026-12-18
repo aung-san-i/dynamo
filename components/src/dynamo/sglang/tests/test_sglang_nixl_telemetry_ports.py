@@ -186,7 +186,9 @@ def telemetry_env(monkeypatch):
     # The stubs below carry effective values already, so pin resolution to the
     # identity rather than let the installed SGLang project a stand-in object.
     # The resolved-configuration case supplies its own projection.
-    monkeypatch.setattr(sglang_compat, "sglang_resolved_view", None)
+    monkeypatch.setattr(
+        sglang_compat, "sglang_resolved_view", lambda server_args: server_args
+    )
     return monkeypatch
 
 
@@ -376,8 +378,8 @@ class TestInstall:
 
 class TestSchedulerMetricsIpcName:
     @pytest.mark.parametrize("dp_size", [1, 2])
-    def test_legacy_port_args_keep_the_original_address(self, dp_size):
-        """XPU's SGLang 0.5.11 has no shared identity for the pure-DP rewrite."""
+    def test_port_args_without_instance_id_keep_the_original_address(self, dp_size):
+        """Without an instance_id there is no shared identity for the rewrite."""
         port_args = SimpleNamespace(metrics_ipc_name="ipc:///tmp/m")
         assert (
             scheduler_metrics_ipc_name(_server_args(dp_size=dp_size), port_args)

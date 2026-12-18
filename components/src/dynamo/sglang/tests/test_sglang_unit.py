@@ -32,7 +32,6 @@ import dynamo.sglang.args as sglang_args
 import dynamo.sglang.init_llm as init_llm_mod
 from dynamo.common.constants import DisaggregationMode, EmbeddingTransferMode
 from dynamo.common.snapshot.constants import SNAPSHOT_CONTROL_DIR_ENV
-from dynamo.llm.exceptions import InvalidArgument
 from dynamo.sglang._compat import (
     MmRoutingMode,
     add_sglang_cli_compat,
@@ -385,21 +384,6 @@ def test_override_server_args_uses_declarative_resolution(monkeypatch):
 
     assert calls == [(server_args, "dynamo.test", {"enable_memory_saver": True})]
     assert not hasattr(server_args, "enable_memory_saver")
-
-
-def test_override_server_args_supports_legacy_xpu_pin(monkeypatch):
-    monkeypatch.setattr(sglang_compat, "declare_resolution", None)
-    server_args = SimpleNamespace(enable_memory_saver=False)
-
-    override_server_args(
-        server_args,
-        "dynamo.test",
-        enable_memory_saver=True,
-        load_format="legacy-loader",
-    )
-
-    assert server_args.enable_memory_saver is True
-    assert server_args.load_format == "legacy-loader"
 
 
 def test_publish_server_args_uses_runtime_context(monkeypatch):
@@ -1408,17 +1392,13 @@ def test_compat_filters_async_generate_kwargs_for_older_engines():
     }
 
 
-@pytest.mark.parametrize("salt", [None, "", "tenant-a"])
-def test_cache_salt_kwargs_for_older_engines(salt):
-    class OldEngine:
-        async def async_generate(self, input_ids=None):
+@pytest.mark.parametrize("salt", [None, ""])
+def test_cache_salt_kwargs_drops_empty_salt(salt):
+    class SaltedEngine:
+        async def async_generate(self, cache_salt=None):
             return None
 
-    if salt:
-        with pytest.raises(ValueError, match="cache_salt is not supported"):
-            cache_salt_kwargs(OldEngine(), salt)
-    else:
-        assert cache_salt_kwargs(OldEngine(), salt) == {}
+    assert cache_salt_kwargs(SaltedEngine(), salt) == {}
 
 
 def test_cache_salt_kwargs_preserves_supported_salt():
@@ -1665,49 +1645,6 @@ def test_require_reasoning_kwarg_validates_thinking_budget_request():
         {"require_reasoning": True},
         thinking_budget_requested=True,
     ) == {"require_reasoning": True}
-
-
-def test_require_reasoning_kwarg_rejects_budget_on_old_engine():
-    class OldEngine:
-        async def async_generate(self, input_ids=None, sampling_params=None):
-            pass
-
-    with pytest.raises(InvalidArgument, match="require_reasoning"):
-        require_reasoning_kwargs(
-            OldEngine(),
-            {"require_reasoning": True},
-            thinking_budget_requested=True,
-        )
-
-
-def test_require_reasoning_kwarg_warns_once_when_dropped(caplog):
-    """A dropped true reasoning requirement is visible without log spam."""
-
-    class OldEngine:
-        async def async_generate(self, input_ids=None, sampling_params=None):
-            return None
-
-    sglang_compat._warn_require_reasoning_unsupported.cache_clear()
-    with caplog.at_level(logging.WARNING):
-        assert require_reasoning_kwargs(OldEngine(), {"require_reasoning": True}) == {}
-        assert require_reasoning_kwargs(OldEngine(), {"require_reasoning": True}) == {}
-
-    assert caplog.text.count("Dropping require_reasoning=true") == 1
-    sglang_compat._warn_require_reasoning_unsupported.cache_clear()
-
-
-def test_require_reasoning_kwarg_silently_drops_false(caplog):
-    """A dropped false value preserves the quiet compatibility fallback."""
-
-    class OldEngine:
-        async def async_generate(self, input_ids=None, sampling_params=None):
-            return None
-
-    sglang_compat._warn_require_reasoning_unsupported.cache_clear()
-    with caplog.at_level(logging.WARNING):
-        assert require_reasoning_kwargs(OldEngine(), {"require_reasoning": False}) == {}
-
-    assert "Dropping require_reasoning=true" not in caplog.text
 
 
 def test_routed_experts_kwarg_omitted_when_flag_off():
@@ -2146,7 +2083,6 @@ async def test_forward_pass_metrics_enabled_from_env(monkeypatch, mock_sglang_cl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [False, True])
-@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize(
     ("cp_args", "effective_cp_size"),
     [
@@ -2165,7 +2101,6 @@ async def test_forward_pass_metrics_with_attention_cp(
     cp_args,
     effective_cp_size,
     explicit,
-    legacy,
 ):
     """Use the resolved CP width, including changes from the prefill CP flag."""
     if explicit:
@@ -2185,12 +2120,9 @@ async def test_forward_pass_metrics_with_attention_cp(
             kv_events_config=None,
         )
         effective_args.__dict__.update(raw_args.__dict__)
-        if legacy:
-            raw_args.attn_cp_size = effective_cp_size
-        else:
-            raw_args.resolve_once = lambda: setattr(
-                effective_args, "attn_cp_size", effective_cp_size
-            )
+        raw_args.resolve_once = lambda: setattr(
+            effective_args, "attn_cp_size", effective_cp_size
+        )
         return raw_args
 
     def declare(server_args, source, **fields):
@@ -2202,11 +2134,9 @@ async def test_forward_pass_metrics_with_attention_cp(
     monkeypatch.setattr(
         sglang_compat,
         "sglang_resolved_view",
-        None if legacy else lambda _: effective_args,
+        lambda _: effective_args,
     )
-    monkeypatch.setattr(
-        sglang_compat, "declare_resolution", None if legacy else declare
-    )
+    monkeypatch.setattr(sglang_compat, "declare_resolution", declare)
     mock_sglang_cli("--model", str(tmp_path), *cp_args)
 
     if explicit and effective_cp_size > 1:
@@ -2218,8 +2148,7 @@ async def test_forward_pass_metrics_with_attention_cp(
     final_args = resolved_server_args(raw_args)
     assert final_args.attn_cp_size == effective_cp_size
     assert final_args.enable_forward_pass_metrics is (effective_cp_size == 1)
-    if not legacy:
-        assert raw_args.enable_forward_pass_metrics is True
+    assert raw_args.enable_forward_pass_metrics is True
     assert ("Disabled forward_pass_metrics" in caplog.text) is (effective_cp_size > 1)
     if effective_cp_size > 1:
         validate_gateway_mode(raw_args, config.dynamo_args, 2)
@@ -3865,7 +3794,7 @@ def test_decode_warmup_chooses_image_request_like_launch_server(
 
 
 def test_decode_warmup_image_check_tolerates_older_sglang_args(monkeypatch):
-    # SGLang 0.5.19 (the XPU image) has no enable_encoder_swa_bounded_replay.
+    # ServerArgs without enable_encoder_swa_bounded_replay must still work.
     monkeypatch.setattr(init_llm_mod, "is_mps", lambda: False)
     server_args = SimpleNamespace(skip_tokenizer_init=False)
     engine = _decode_warmup_engine([], image=True)

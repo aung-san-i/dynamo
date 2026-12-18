@@ -34,69 +34,22 @@ from functools import lru_cache
 from types import ModuleType
 from typing import Any
 
+from sglang.srt.arg_groups.model_override_base import (
+    get_default_attn_backend as sglang_get_default_attn_backend,
+)
+from sglang.srt.arg_groups.model_override_base import (
+    resolved_view as sglang_resolved_view,
+)
+from sglang.srt.arg_groups.overrides import declare_resolution
+from sglang.srt.arg_groups.overrides import model_config_of as sglang_model_config_of
+from sglang.srt.arg_groups.overrides import use_mla_backend as sglang_use_mla_backend
+from sglang.srt.configs.model_config import is_deepseek_dsa as sglang_is_dsa_model
 from sglang.srt.disaggregation.kv_events import BlockStored
 from sglang.srt.environ import envs
+from sglang.srt.parser.template_detection import detect_reasoning_pattern
 from sglang.srt.runtime_context import get_platform as sglang_get_platform
-
-from dynamo.llm.exceptions import InvalidArgument
-
-try:
-    from sglang.srt.parser.template_detection import detect_reasoning_pattern
-except ModuleNotFoundError as exc:
-    if exc.name != "sglang.srt.parser.template_detection":
-        raise
-    # XPU SGLang 0.5.11 predates template detection. Remove after its pin is upgraded.
-    detect_reasoning_pattern = None
-
-try:
-    from sglang.srt.utils.server_args_config_parser import ConfigArgumentMerger
-except ModuleNotFoundError as exc:
-    if exc.name != "sglang.srt.utils.server_args_config_parser":
-        raise
-    # Fallback for the separately pinned XPU SGLang 0.5.11.
-    # Remove when the XPU pin is upgraded to 0.5.19+.
-    from sglang.srt.server_args_config_parser import ConfigArgumentMerger
-
-try:
-    from sglang.srt.arg_groups.overrides import (
-        model_config_of as sglang_model_config_of,
-    )
-except ImportError:
-    # Fallback for XPU SGLang 0.5.11, which exposes ServerArgs.get_model_config().
-    # Remove when the XPU pin is upgraded to 0.5.19+.
-    sglang_model_config_of = None
-
-try:
-    from sglang.srt.arg_groups.overrides import (
-        use_mla_backend as sglang_use_mla_backend,
-    )
-except ImportError:
-    # Fallback for XPU SGLang 0.5.11, which exposes ServerArgs.use_mla_backend().
-    # Remove when the XPU pin is upgraded to 0.5.19+.
-    sglang_use_mla_backend = None
-
-try:
-    from sglang.srt.arg_groups.model_override_base import (
-        get_default_attn_backend as sglang_get_default_attn_backend,
-    )
-except ImportError:
-    # The separately pinned XPU SGLang 0.5.11 keeps the default-backend choice
-    # inside ServerArgs. Remove when the XPU pin is upgraded to 0.5.19+.
-    sglang_get_default_attn_backend = None
-
-try:
-    from sglang.srt.configs.model_config import is_deepseek_dsa as sglang_is_dsa_model
-except ImportError:
-    # The separately pinned XPU SGLang 0.5.11 predates the DSA rename.
-    # Remove when the XPU pin is upgraded to 0.5.19+.
-    sglang_is_dsa_model = None
-
-try:
-    from sglang.srt.runtime_context import publish as _sglang_publish
-except ImportError:
-    # Fallback for the XPU SGLang 0.5.11 pin.
-    # Remove when the XPU pin is upgraded to 0.5.19+.
-    _sglang_publish = None
+from sglang.srt.runtime_context import publish as _sglang_publish
+from sglang.srt.utils.server_args_config_parser import ConfigArgumentMerger
 
 try:
     from sglang.srt.observability.req_time_stats import APIServerReqTimeStats
@@ -141,8 +94,6 @@ def get_sglang_model_config(server_args: Any) -> Any:
     legacy_getter = getattr(server_args, "get_model_config", None)
     if legacy_getter is not None:
         return legacy_getter()
-    if sglang_model_config_of is None:
-        raise AttributeError("SGLang does not expose a model config accessor")
     return sglang_model_config_of(server_args)
 
 
@@ -156,8 +107,6 @@ def sglang_uses_mla_backend(server_args: Any) -> bool:
     legacy_getter = getattr(server_args, "use_mla_backend", None)
     if legacy_getter is not None:
         return bool(legacy_getter())
-    if sglang_use_mla_backend is None:
-        raise AttributeError("SGLang does not expose an MLA backend accessor")
     return bool(sglang_use_mla_backend(server_args))
 
 
@@ -168,8 +117,6 @@ def sglang_default_mla_attention_backend(server_args: Any) -> str | None:
     arguments over. Return ``None`` when the prediction is unavailable: an
     unknown backend must not be treated as an unsupported one.
     """
-    if sglang_get_default_attn_backend is None:
-        return None
     try:
         model_config = get_sglang_model_config(server_args)
         hf_config = getattr(model_config, "hf_config", None)
@@ -187,7 +134,7 @@ def sglang_default_mla_attention_backend(server_args: Any) -> str | None:
             return None
         # SGLang's DeepSeek-family override picks dsa for DSA models before
         # it falls back to the platform default.
-        if sglang_is_dsa_model is not None and sglang_is_dsa_model(hf_config):
+        if sglang_is_dsa_model(hf_config):
             return "dsa"
         backend = sglang_get_default_attn_backend(server_args, True, model_config)
     except Exception as exc:
@@ -254,26 +201,9 @@ def sglang_dsa_supports_decode_context_parallel(server_args: Any) -> bool | None
 
 
 def publish_server_args(server_args: Any, *, role: str) -> None:
-    """Publish process-wide SGLang configuration when the API is available."""
-    if _sglang_publish is not None:
-        _sglang_publish(server_args, role=role)
+    """Publish process-wide SGLang configuration."""
+    _sglang_publish(server_args, role=role)
 
-
-try:
-    from sglang.srt.arg_groups.overrides import declare_resolution
-except ImportError:
-    # The separately pinned XPU SGLang 0.5.11 predates declarations.
-    # Remove when that pin is upgraded to 0.5.19+.
-    declare_resolution = None
-
-try:
-    from sglang.srt.arg_groups.model_override_base import (
-        resolved_view as sglang_resolved_view,
-    )
-except ImportError:
-    # The separately pinned XPU SGLang 0.5.11 stores effective values on
-    # ServerArgs directly. Remove when that pin is upgraded to 0.5.19+.
-    sglang_resolved_view = None
 
 logger = logging.getLogger(__name__)
 
@@ -285,9 +215,8 @@ def add_sglang_cli_compat(parser: argparse.ArgumentParser) -> None:
     if legacy_flag in options or "--cuda-graph-backend-prefill" not in options:
         return
     # SGLang 0.5.20 removed the alias supplied by 0.5.19. Preserve its exact
-    # translation while launch scripts also support the XPU 0.5.11 pin.
-    # Remove when all supported pins accept --cuda-graph-backend-prefill and
-    # the launch scripts have migrated to that spelling.
+    # translation for the launch scripts that still pass it. Remove when the
+    # launch scripts have migrated to --cuda-graph-backend-prefill.
     parser.add_argument(
         legacy_flag,
         dest="cuda_graph_backend_prefill",
@@ -305,12 +234,7 @@ def get_mm_encoder_class() -> type[Any]:
     operators and this compatibility module is also collected on CPU-only CI
     hosts.
     """
-    try:
-        from sglang.srt.disaggregation.encoder.server import MMEncoder
-    except ImportError:
-        # Fallback for XPU SGLang 0.5.11.
-        # Remove when the XPU pin is upgraded to 0.5.19+.
-        from sglang.srt.disaggregation.encode_server import MMEncoder
+    from sglang.srt.disaggregation.encoder.server import MMEncoder
 
     return MMEncoder
 
@@ -318,12 +242,7 @@ def get_mm_encoder_class() -> type[Any]:
 def get_encoder_preprocessor_modules() -> tuple[ModuleType, ...]:
     """Return importable encoder modules that bind video preprocessing APIs."""
     modules: list[ModuleType] = []
-    for module_path in (
-        "sglang.srt.disaggregation.encoder.preprocessor",
-        # Fallback for XPU SGLang 0.5.11.
-        # Remove when the XPU pin is upgraded to 0.5.19+.
-        "sglang.srt.disaggregation.encode_server",
-    ):
+    for module_path in ("sglang.srt.disaggregation.encoder.preprocessor",):
         try:
             modules.append(importlib.import_module(module_path))
         except (ImportError, OSError):
@@ -335,12 +254,6 @@ async def mm_encode(
     encoder: Any, media_inputs: list[Any], modality: Any
 ) -> tuple[Any, Any, dict[str, Any]]:
     """Encode media across the supported SGLang MMEncoder APIs."""
-    legacy_encode = getattr(encoder, "_encode", None)
-    if callable(legacy_encode):
-        # Fallback for XPU SGLang 0.5.11.
-        # Remove when the XPU pin is upgraded to 0.5.19+.
-        return await legacy_encode(media_inputs, modality)
-
     prepare = getattr(encoder, "_prepare_encode_context", None)
     compute = getattr(encoder, "_compute_embedding", None)
     if not callable(prepare) or not callable(compute):
@@ -400,45 +313,23 @@ def get_tokenizer_worker_class(server_args: Any) -> type[Any]:
     return _get_class(server_args)
 
 
-@lru_cache(maxsize=1)
-def _warn_require_reasoning_unsupported() -> None:
-    logger.warning(
-        "Dropping require_reasoning=true because SGLang Engine.async_generate "
-        "does not support it; reasoning-aware guided decoding may fail. "
-        "Upgrade SGLang to enable this request mode."
-    )
-
-
 def override_server_args(server_args: Any, source: str, **fields: Any) -> None:
     """Declare launcher-stage SGLang configuration fields.
 
-    SGLang 0.5.18+ resolves its effective configuration separately from raw
+    SGLang resolves its effective configuration separately from raw
     ``ServerArgs`` input. Declare pre-engine changes through its resolution API
-    so the engine's resolved projection observes them. The separately pinned
-    XPU image still uses SGLang 0.5.11, which predates that API; preserve its
-    legacy assignment behavior until its engine pin is upgraded.
+    so the engine's resolved projection observes them.
     """
-    if declare_resolution is not None:
-        declare_resolution(server_args, source, **fields)
-        return
-
-    # XPU compatibility for SGLang 0.5.11. Remove when the XPU SGLang pin is
-    # upgraded to 0.5.16+.
-    for name, value in fields.items():
-        setattr(server_args, name, value)
+    declare_resolution(server_args, source, **fields)
 
 
 def resolved_server_args(server_args: Any) -> Any:
     """Return SGLang's effective configuration for one initialized engine.
 
-    Supported CUDA releases keep ``ServerArgs`` raw and expose the effective
-    projection through ``resolved_view()``. The separately pinned XPU release
-    and Dynamo's non-LLM argument stubs retain effective values on the object
-    itself.
+    SGLang keeps ``ServerArgs`` raw and exposes the effective projection
+    through ``resolved_view()``.
     """
-    if sglang_resolved_view is not None:
-        return sglang_resolved_view(server_args)
-    return server_args
+    return sglang_resolved_view(server_args)
 
 
 @lru_cache(maxsize=32)
@@ -473,12 +364,9 @@ def filter_supported_async_generate_kwargs(
 ) -> dict[str, Any]:
     """Return only async_generate kwargs accepted by this SGLang engine.
 
-    Both supported CUDA releases accept Dynamo's optional kwargs. The separately
-    pinned XPU image still uses SGLang 0.5.11, which predates ``mm_hashes`` and
-    ``require_reasoning``. Keep the compatibility boundary narrow: callers
-    decide which kwargs are optional, and this helper only drops those optional
-    kwargs when the installed engine cannot accept them. Remove this filtering
-    when the XPU SGLang pin is upgraded to 0.5.16+.
+    Keep the compatibility boundary narrow: callers decide which kwargs are
+    optional, and this helper only drops those optional kwargs when the
+    installed engine cannot accept them.
     """
     async_generate = engine.async_generate
     signature_source = getattr(async_generate, "__func__", async_generate)
@@ -503,7 +391,7 @@ def sglang_has_wide_mm_pad_values() -> bool:
 
     Both caller hashes and engine-owned identities produce wide values.
     """
-    # Every supported pin (CUDA 1.0.0/0.5.23, XPU 0.5.23) has wide pads. The
+    # Every supported SGLang release (1.0.0 and 0.5.23) has wide pads. The
     # probe stays while callers keep the scalar-pad hash-forwarding path;
     # remove both together.
     try:
@@ -676,30 +564,17 @@ def supports_external_mm_hashes(engine: Any) -> bool:
 
 
 def cache_salt_kwargs(engine: Any, cache_salt: str | None) -> dict[str, Any]:
-    """Preserve cache isolation, rejecting salts an older engine cannot honor."""
+    """Pass a request's cache salt to SGLang; an empty salt adds nothing."""
     if not cache_salt:
         return {}
-    # SGLang 0.5.11 in the XPU image lacks cache_salt. Remove this check when
-    # the XPU pin supports the explicit cache_salt argument (0.5.18+).
-    kwargs = filter_supported_async_generate_kwargs(engine, {"cache_salt": cache_salt})
-    if "cache_salt" not in kwargs:
-        raise ValueError("cache_salt is not supported by the installed SGLang engine")
-    return kwargs
-
-
-@lru_cache(maxsize=1)
-def _kv_events_config_has_format() -> bool:
-    from sglang.srt.disaggregation.kv_events import KVEventsConfig
-
-    return "format" in KVEventsConfig.model_fields
+    return {"cache_salt": cache_salt}
 
 
 def kv_events_config_with_dynamo_format(kv_events_config: str | None) -> str | None:
     """Publish enabled KV events in the "dynamo" format unless one is set.
 
     The format carries the LoRA adapter name that the router hashes adapter
-    blocks by. SGLang 0.5.19 in the XPU image has no format option; remove the
-    check when the XPU pin is upgraded to 0.5.22+.
+    blocks by.
     """
     if not kv_events_config:
         return kv_events_config
@@ -711,7 +586,6 @@ def kv_events_config_with_dynamo_format(kv_events_config: str | None) -> str | N
         not isinstance(config, dict)
         or config.get("publisher", "null") == "null"
         or "format" in config
-        or not _kv_events_config_has_format()
     ):
         return kv_events_config
     config["format"] = "dynamo"
@@ -768,22 +642,8 @@ def require_reasoning_kwargs(
     *,
     thinking_budget_requested: bool = False,
 ) -> dict[str, Any]:
-    """Build the optional SGLang per-request reasoning-gate argument."""
-    require_reasoning = bool(request.get("require_reasoning", False))
-    kwargs = filter_supported_async_generate_kwargs(
-        engine,
-        {"require_reasoning": require_reasoning},
-    )
-    if require_reasoning and "require_reasoning" not in kwargs:
-        # The XPU SGLang 0.5.11 pin predates ``require_reasoning``. Keep
-        # non-budget requests compatible until that pin is upgraded to 0.5.16+.
-        if thinking_budget_requested:
-            raise InvalidArgument(
-                "thinking_token_budget requires an SGLang engine that supports "
-                "per-request require_reasoning"
-            )
-        _warn_require_reasoning_unsupported()
-    return kwargs
+    """Build the SGLang per-request reasoning-gate argument."""
+    return {"require_reasoning": bool(request.get("require_reasoning", False))}
 
 
 def supports_require_reasoning(engine: Any) -> bool:
@@ -798,8 +658,6 @@ def supports_require_reasoning(engine: Any) -> bool:
 
 @lru_cache(maxsize=16)
 def template_always_reasons(template: str) -> bool:
-    if detect_reasoning_pattern is None:
-        return False
     _, config = detect_reasoning_pattern(template)
     return config is not None and config.special_case == "always"
 

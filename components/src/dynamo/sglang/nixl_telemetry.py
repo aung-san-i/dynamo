@@ -174,8 +174,7 @@ def scheduler_metrics_ipc_name(server_args: Any, port_args: Any) -> str:
     dp_size, enable_dp_attention = sglang_dp_layout(server_args)
     if dp_size <= 1 or enable_dp_attention or not name.startswith("ipc://"):
         return name
-    # XPU's SGLang 0.5.11 has no instance_id. Remove this fallback when the XPU
-    # pin provides the shared identity needed to derive a pure-DP address.
+    # Without an instance_id there is no shared identity to derive an address from.
     instance_id = getattr(port_args, "instance_id", "")
     if not instance_id:
         return name

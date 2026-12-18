@@ -404,13 +404,6 @@ def create_parsers(
                 or request.get("chat_template_args")
                 or {}
             )
-            # The XPU SGLang 0.5.11 detector lacks this parser option.
-            if template_kwargs.get("force_nonempty_content") is True and not (
-                _callable_accepts_kwarg(
-                    ReasoningParser.DetectorMap["glm45"], "force_nonempty_content"
-                )
-            ):
-                template_kwargs.pop("force_nonempty_content")
             native_request_kwargs["request"] = ChatCompletionRequest(
                 model="",
                 messages=[],
