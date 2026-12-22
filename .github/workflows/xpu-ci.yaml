@@ -84,6 +84,16 @@ jobs:
               --output-short-filename
           echo "::endgroup::"
 
+      - name: Use the built-in BuildKit frontend
+        shell: bash
+        run: |
+          # This runner has no DNS path to Docker Hub, so BuildKit cannot fetch the
+          # pinned `docker/dockerfile:*-labs` frontend and the build dies at step #2.
+          # Neither Dockerfile uses labs-only syntax (only --mount=type=cache/bind/
+          # secret and --chmod/--chown, all stable), so the daemon's built-in
+          # frontend parses both unchanged.
+          sed -i '/^# syntax=/d' ./container/rendered.Dockerfile container/Dockerfile.test
+          head -1 ./container/rendered.Dockerfile container/Dockerfile.test
 
       - name: Build XPU image
         id: build
