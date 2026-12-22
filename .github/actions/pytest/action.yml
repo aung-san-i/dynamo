@@ -231,8 +231,19 @@ runs:
           DOCKER_EXTRA_FLAGS=()
           if [[ "${{ inputs.device }}" == "xpu" ]]; then
             echo "✓ XPU device specified, enabling /dev/dri device flags"
-            RENDER_GID=$(stat -c '%g' /dev/dri/renderD128)
-            DOCKER_EXTRA_FLAGS=(-v "/dev/dri:/dev/dri" --device /dev/dri:/dev/dri --group-add ${RENDER_GID} -e "ZE_AFFINITY_MASK=${ZE_AFFINITY_MASK:-}")
+            # Render nodes enumerate in probe order, so the Intel GPU is not always
+            # renderD128. Discover it instead of assuming, and fail with a readable
+            # message when none exists -- an empty GID silently shifts the docker
+            # arguments and surfaces as "invalid reference format" instead.
+            RENDER_NODE=$(ls -1 /dev/dri/renderD* 2>/dev/null | head -1)
+            if [[ -z "${RENDER_NODE}" ]]; then
+              echo "::error::No /dev/dri render node on this runner; XPU tests need local devices"
+              ls -l /dev/dri/ 2>&1 || true
+              exit 1
+            fi
+            echo "✓ Using render node ${RENDER_NODE}"
+            RENDER_GID=$(stat -c '%g' "${RENDER_NODE}")
+            DOCKER_EXTRA_FLAGS=(-v "/dev/dri:/dev/dri" --device /dev/dri:/dev/dri --group-add "${RENDER_GID}" -e "ZE_AFFINITY_MASK=${ZE_AFFINITY_MASK:-}")
             PYTEST_TIMEOUT_OPT="--timeout=600"
           elif docker info 2>/dev/null | grep -i "runtimes" | grep -q "nvidia"; then
             echo "✓ Docker Daemon supports Nvidia runtime, enabling GPU flags"
