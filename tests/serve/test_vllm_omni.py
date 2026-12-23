@@ -301,6 +301,8 @@ vllm_omni_configs = {
             # --kv-cache-memory-bytes nor --gpu-memory-utilization can cap the
             # footprint from the CLI. Both VRAM markers are therefore omitted:
             # the H200 number is card-relative, not a portable requirement.
+            # Re-enable once per-stage memory overrides are plumbed through
+            # omni's _build_omni_kwargs, then re-profile on a 24 GiB card.
             pytest.mark.skipif(
                 _NOT_XPU,
                 reason="Audex peaked at 117.6 GiB on 1x H200; the shipped stage "
