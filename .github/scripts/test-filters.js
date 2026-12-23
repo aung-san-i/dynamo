@@ -395,7 +395,7 @@ const testCases = [
   },
   {
     file: 'deploy/global-discovery-mcs/docs/api.md',
-    expect: { global_discovery_mcs: false, ignore: true },
+    expect: { global_discovery_mcs: false, global_discovery_mcs_image: false, ignore: true },
     desc: 'MCS documentation alone skips the MCS checks'
   // XPU Tests
   {
@@ -417,6 +417,21 @@ const testCases = [
     file: '.ci/test/dynamo-heterog/k8s/tests/pn-dx.yaml',
     expect: { core: false, vllm: true, examples: false },
     desc: 'heterogeneous vllm test manifest triggers vllm'
+  },
+  {
+    file: 'deploy/global-discovery-mcs/Dockerfile',
+    expect: { global_discovery_mcs: true, global_discovery_mcs_image: true },
+    desc: 'MCS Dockerfile triggers the module checks and the image build'
+  },
+  {
+    file: 'container/compliance/policy/licenses.toml',
+    expect: { global_discovery_mcs: false, global_discovery_mcs_image: true },
+    desc: 'compliance policy changes build the MCS image without the module checks'
+  },
+  {
+    file: 'deploy/helm/charts/global-discovery-mcs/values.yaml',
+    expect: { global_discovery_mcs: true, global_discovery_mcs_image: false },
+    desc: 'MCS chart changes skip the image build'
   },
 
   // Framework snapshot lifecycle: backend filter + that framework's checkpoint filter
